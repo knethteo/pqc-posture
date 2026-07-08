@@ -9,5 +9,6 @@ venv/
 *.egg-info/
 dist/
 build/
-.claude/
+.claude/*
+!.claude/skills/
 .ignoredArtifacts/

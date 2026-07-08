@@ -12,6 +12,30 @@ Post-Quantum Cryptography readiness dashboard for Tenable Vulnerability Manageme
 
 ![Asset detail](docs/screenshots/SCR-20260622-seuf.png)
 
+## Use as a Claude Code skill
+
+If you use [Claude Code](https://claude.ai/code), you can invoke PQC Posture directly from the chat with `/pqc-posture` — no browser required. Claude will start the server, fetch your fleet, and print a live posture summary (not-safe / safe / review counts and top at-risk hosts) in the conversation.
+
+### Setup
+
+1. Clone this repo — the skill file is already in `.claude/skills/pqc-posture/SKILL.md` and will be picked up automatically by Claude Code.
+
+2. Configure your API keys (see [Step 4](#step-4--configure-your-api-keys) below).
+
+3. In Claude Code, type:
+
+```
+/pqc-posture
+```
+
+To drill into a specific asset by UUID:
+
+```
+/pqc-posture --asset <uuid>
+```
+
+---
+
 ## Quick start
 
 ### Prerequisites
