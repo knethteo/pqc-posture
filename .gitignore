@@ -11,4 +11,5 @@ dist/
 build/
 .claude/*
 !.claude/skills/
+.claude/skills/tenable-branding-standalone/
 .ignoredArtifacts/
