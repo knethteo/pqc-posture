@@ -6,40 +6,28 @@
   <title>PQC Posture — Asset detail</title>
   <link rel="stylesheet" href="/static/style.css" />
   <style>
-    .plugin-table td:first-child { font-family: monospace; font-size: 12.5px; }
+    .plugin-table td:nth-child(2) { font-family: monospace; font-size: 12.5px; }
     .dot-present { color: var(--red);   font-size: 16px; line-height: 1; }
     .dot-absent  { color: var(--grey);  font-size: 16px; line-height: 1; }
     .dot-good    { color: var(--green); font-size: 16px; line-height: 1; }
+    .dot-info    { color: var(--blue);  font-size: 16px; line-height: 1; }
     .cipher-output { font-family: monospace; font-size: 12px; white-space: pre-wrap;
                      background: #F4F5F6; padding: 12px; border-radius: 4px;
                      max-height: 320px; overflow-y: auto; }
     .cat-heading td {
-      background: #F4F5F6;
-      font-size: 11px;
-      font-weight: 600;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-      color: var(--text-muted);
-      padding: 6px 16px;
+      background: #F4F5F6; font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
+      text-transform: uppercase; color: var(--text-muted); padding: 6px 16px;
     }
-
-    /* ── Shor's table ───────────────────────────────── */
-    .shors-cipher-cell  { font-family: monospace; font-size: 12.5px; }
-    .shors-footer {
-      font-size: 11.5px;
-      color: var(--text-muted);
-      padding: 10px 16px 14px;
-      border-top: 1px solid var(--border);
-      line-height: 1.5;
-    }
+    .mono { font-family: monospace; font-size: 12.5px; }
+    .toggle-absent { font-size: 12px; margin-left: auto; }
   </style>
 </head>
 <body>
 
 <nav class="nav">
   <div class="nav-logo">
-    <span class="nav-wordmark">tenable</span>
-    <span class="nav-badge">PQC Posture</span>
+    <span class="nav-wordmark">PQC Posture</span>
+    <span class="nav-badge">for Tenable VM</span>
   </div>
   <div class="nav-links">
     <a href="/">Fleet</a>
@@ -49,172 +37,122 @@
 </nav>
 
 <div class="disclaimer">
-  Personal project — not affiliated with or endorsed by any employer.
-  AI-generated tool: validate all output independently before acting. Use at your own risk.
+  Personal project — not affiliated with or endorsed by Tenable or any employer.
+  AI-assisted tool: validate all output independently before acting. Use at your own risk.
 </div>
 
 <main class="page">
-
-  <!-- UUID lookup bar -->
   <div class="uuid-bar">
-    <input id="uuid-input" class="uuid-input" type="text"
-           placeholder="Paste asset UUID (e.g. 0034abcd-…)" autocomplete="off" />
+    <input id="uuid-input" class="uuid-input" type="text" placeholder="Paste asset UUID (e.g. 0034abcd-…)" autocomplete="off" />
     <button id="lookup-btn" class="btn btn-primary">Look up</button>
   </div>
-
   <div id="report"></div>
-
 </main>
 
 <footer>
   Data source: <a href="https://cloud.tenable.com" target="_blank" rel="noopener">Tenable Vulnerability Management</a>
-  via Workbench API. Plugin IDs: 277650, 277651, 277652, 277653, 277654, 298387 and related crypto-agility checks.
-  Only findings present in Tenable scan data are shown — no data is fabricated.
+  vulnerability export. Only findings present in Tenable scan data are shown.
 </footer>
 
 <script src="/static/app.js"></script>
 <script>
-// ── Category labels ───────────────────────────────────────────────────────────
-const CAT_LABELS = {
-  core_pqc:           "Core PQC signals",
-  cipher_inventory:   "Cipher / algorithm inventory",
-  weak_key_exchange:  "Weak key exchange",
-  ssh_hygiene:        "SSH hygiene",
-  cert_crypto_agility:"Certificate crypto-agility",
-  legacy_protocols:   "Legacy protocols",
-  windows_ad:         "Windows / Active Directory",
+const KIND_LABELS = {
+  hybrid: "Hybrid ML-KEM", pure: "Pure ML-KEM",
+  non_nist: "PQ, not NIST", pre_standard: "Pre-standard Kyber",
 };
+const STATUS_LABELS = {
+  pq: ["green", "PQ offered"], pq_obsolete: ["amber", "Obsolete PQ only"], classical: ["red", "Classical only"],
+};
+const CAT_ORDER = ["core_pqc", "pqc_inventory", "weak_key_exchange", "weak_ciphers", "ssh_hygiene",
+                   "cert_crypto", "legacy_protocols", "windows_ad", "crypto_inventory"];
+const INVENTORY = new Set(["pqc_inventory", "crypto_inventory"]);
+let showAbsent = false;
+let lastData = null;
 
-// Plugin 138330 (TLS 1.3) is a GOOD signal when present
-const GOOD_PLUGINS = new Set([138330, 277653]);
-
-// ── Render full report ────────────────────────────────────────────────────────
-function renderReport(d) {
-  const el = document.getElementById("report");
-  if (!d) { el.innerHTML = ""; return; }
-
-  const plugins = d.plugins || {};
-  const present = new Set(d.plugin_ids_present || []);
-
-  // Helper: single plugin row
-  function pluginRow(pid) {
-    const p = plugins[String(pid)] || { id: pid, name: "", present: false };
-    const isPresent = p.present;
-    let dotClass = isPresent
-      ? (GOOD_PLUGINS.has(pid) ? "dot-good" : "dot-present")
-      : "dot-absent";
-    const dotSymbol = isPresent ? "●" : "○";
-    const sev = p.severity ?? "—";
-    const cnt = p.count    ?? "—";
-    return `
-      <tr>
-        <td><span class="${dotClass}">${dotSymbol}</span></td>
-        <td>${esc(pid)}</td>
-        <td>${esc(p.name)}</td>
-        <td>${isPresent ? esc(sev) : '<span style="color:var(--grey)">—</span>'}</td>
-        <td>${isPresent ? esc(cnt) : '<span style="color:var(--grey)">—</span>'}</td>
-      </tr>`;
+function servicesBlock(d) {
+  if (!d.services.length) {
+    return `<div class="section"><div class="section-header">Services</div>
+      <div class="section-body muted">No PQC plugin (277650, 277653, 298387) has reported on this asset yet.</div></div>`;
   }
+  const rows = d.services.map(s => {
+    const [color, label] = STATUS_LABELS[s.status] || ["grey", s.status];
+    const algs = s.pq_algorithms.length
+      ? s.pq_algorithms.map(a => `<span class="alg ${esc(a.kind)}" title="${esc(KIND_LABELS[a.kind] || a.kind)}">${esc(a.name)}</span>`).join("")
+      : (s.status === "classical" ? "—" : `<span class="muted">not parsed</span>`);
+    const shors = s.shors_ciphers.length
+      ? `<details><summary class="muted" style="cursor:pointer">${s.shors_ciphers.length} Shor-vulnerable</summary>
+           <div class="mono">${s.shors_ciphers.map(esc).join("<br>")}</div></details>`
+      : "—";
+    return `<tr>
+      <td>${esc(s.display)}</td>
+      <td>${pillHtml(color, label)}${s.classical_fallback ? ` <span class="muted" title="Classical key exchange still accepted for older clients">+ classical fallback</span>` : ""}</td>
+      <td>${algs}</td>
+      <td>${shors}</td>
+      <td class="mono">${esc(s.plugin_ids.join(", "))}</td>
+    </tr>`;
+  }).join("");
+  return `<div class="section">
+    <div class="section-header">Services (${d.services_pq} of ${d.services_total} offer post-quantum key exchange)</div>
+    <div class="table-wrap" style="margin:0">
+      <table>
+        <thead><tr><th>Service</th><th>Status</th><th>PQ key exchange offered</th><th>Classical key exchange</th><th>Plugins</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
 
-  // Group plugins by category
-  const byCategory = {};
-  for (const [pid, p] of Object.entries(plugins)) {
-    const cat = p.category || "other";
-    if (!byCategory[cat]) byCategory[cat] = [];
-    byCategory[cat].push(parseInt(pid));
-  }
-
-  const CAT_ORDER = [
-    "core_pqc","cipher_inventory","weak_key_exchange","ssh_hygiene",
-    "cert_crypto_agility","legacy_protocols","windows_ad","other"
-  ];
-
-  // TLS versions detected
-  const tlsPluginMap = {
-    20007: "SSLv2/v3", 104743: "TLS 1.0", 157288: "TLS 1.1",
-    121010: "TLS 1.1", 136318: "TLS 1.2", 138330: "TLS 1.3 ✓",
-  };
-  const tlsDetected = Object.entries(tlsPluginMap)
-    .filter(([pid]) => present.has(parseInt(pid)))
-    .map(([, label]) => label);
-
-  // Quantum-adjacent algo plugins present
-  const weakKex = [83875,53360,106459,81606,83738].filter(p => present.has(p)).length;
-  const weakCert = [35291,86067,60108].filter(p => present.has(p)).length;
-
-  // Detection method
-  const detectionMethod = present.has(277650) || present.has(298387)
-    ? "Tenable network plugin scan"
-    : "No PQC plugin data";
-
-  // Shor's ciphers table
-  const shorsBlock = () => {
-    if (!present.has(298387)) return "";
-
-    const truncWarn = d.shors_truncated
-      ? `<div class="truncation-warn">
-           Output was truncated by Tenable. The cipher list below may be incomplete.
-           <a href="${esc(d.shors_tenable_url)}" target="_blank" rel="noopener">
-             View full output in Tenable &rarr;
-           </a>
-         </div>`
-      : "";
-
-    const services = d.shors_services || [];
-    let tableBody;
-
-    if (services.length === 0) {
-      const raw = d.shors_raw_output || "";
-      tableBody = raw
-        ? `<tr><td colspan="2"><div class="cipher-output">${esc(raw)}</div></td></tr>`
-        : `<tr><td colspan="2" class="muted">No structured cipher data available.</td></tr>`;
-    } else {
-      tableBody = services.map(svc => {
-        const ciphers = svc.ciphers && svc.ciphers.length ? svc.ciphers : ["—"];
-        return ciphers.map((c, i) => `
-          <tr>
-            ${i === 0 ? `<td rowspan="${ciphers.length}" style="vertical-align:top;white-space:nowrap">${esc(svc.display || svc.service)}</td>` : ""}
-            <td class="shors-cipher-cell">${esc(c)}</td>
-          </tr>`).join("");
-      }).join("");
+function pluginTable(d) {
+  const byCat = {};
+  for (const p of Object.values(d.plugins)) (byCat[p.category] ||= []).push(p);
+  const row = p => {
+    let dot = "dot-absent", sym = "○";
+    if (p.present) {
+      sym = "●";
+      dot = p.positive ? "dot-good" : (INVENTORY.has(p.category) ? "dot-info" : "dot-present");
     }
-
-    const rawSection = d.shors_raw_output
-      ? `<details style="margin-top:12px">
-           <summary style="font-size:12px;cursor:pointer;color:var(--text-muted)">Raw plugin output</summary>
-           <div class="cipher-output" style="margin-top:6px">${esc(d.shors_raw_output)}</div>
-         </details>`
-      : "";
-
-    return `
-      <div class="section">
-        <div class="section-header">🔑 Ciphers vulnerable to Shor's algorithm (plugin 298387)</div>
-        <div class="section-body" style="padding-top:0">
-          ${truncWarn ? `<div style="padding:12px 0 0">${truncWarn}</div>` : ""}
-          <div class="table-wrap" style="margin:12px 0 0">
-            <table>
-              <thead>
-                <tr>
-                  <th style="width:38%">Service</th>
-                  <th>Offered ciphers (Shor's-breakable)</th>
-                </tr>
-              </thead>
-              <tbody>${tableBody}</tbody>
-            </table>
-            <div class="shors-footer">
-              All listed key-exchange / authentication algorithms rely on RSA or Elliptic-Curve
-              Diffie-Hellman, both reducible to polynomial time by Shor's algorithm on a
-              cryptographically relevant quantum computer (CRQC).
-            </div>
-          </div>
-          ${rawSection}
-        </div>
-      </div>`;
+    return `<tr>
+      <td><span class="${dot}">${sym}</span></td>
+      <td>${esc(p.id)}</td>
+      <td>${esc(p.name)}</td>
+      <td>${p.present ? esc(p.severity) : "—"}</td>
+      <td class="mono">${p.present ? esc((p.ports || []).join(", ")) : "—"}</td>
+    </tr>`;
   };
+  const body = CAT_ORDER.flatMap(cat => {
+    const ps = (byCat[cat] || []).filter(p => showAbsent || p.present).sort((a, b) => a.id - b.id);
+    if (!ps.length) return [];
+    return [`<tr class="cat-heading"><td colspan="5">${esc(d.categories[cat] || cat)}</td></tr>`, ...ps.map(row)];
+  }).join("");
+  return `<div class="section">
+    <div class="section-header" style="display:flex;align-items:center">PQC &amp; cryptography findings
+      <label class="toggle-absent"><input type="checkbox" id="show-absent" ${showAbsent ? "checked" : ""}> show plugins that did not fire</label>
+    </div>
+    <div style="display:flex;gap:16px;padding:8px 0 12px;font-size:13px;color:var(--text-muted)">
+      <span><span class="dot-good">●</span> Positive signal</span>
+      <span><span class="dot-present">●</span> Risk signal</span>
+      <span><span class="dot-info">●</span> Inventory</span>
+      <span><span class="dot-absent">○</span> Not detected</span>
+    </div>
+    <div class="table-wrap" style="margin:0">
+      <table class="plugin-table">
+        <thead><tr><th style="width:28px"></th><th>Plugin</th><th>Name</th><th>Severity</th><th>Ports</th></tr></thead>
+        <tbody>${body || `<tr><td colspan="5" class="muted">No findings.</td></tr>`}</tbody>
+      </table>
+    </div>
+  </div>`;
+}
+
+function renderReport(d) {
+  lastData = d;
+  const el = document.getElementById("report");
+  const names = [d.fqdn, d.hostname, d.netbios_name].filter(Boolean);
+  const raw = [
+    d.pq_raw_output && `<details style="margin-top:8px"><summary style="cursor:pointer" class="muted">Raw output — 277653 (PQ ciphers offered)</summary><div class="cipher-output">${esc(d.pq_raw_output)}</div></details>`,
+    d.shors_raw_output && `<details style="margin-top:8px"><summary style="cursor:pointer" class="muted">Raw output — 298387 (Shor's harvest now, decrypt later)</summary><div class="cipher-output">${esc(d.shors_raw_output)}</div></details>`,
+  ].filter(Boolean).join("");
 
   el.innerHTML = `
-
-    <!-- Header banner -->
     <div class="asset-banner">
       <div>
         <div class="asset-banner-name">${esc(d.name)}</div>
@@ -223,160 +161,58 @@ function renderReport(d) {
       <div>${pillHtml(d.verdict_color, d.verdict)}</div>
     </div>
 
-    <!-- 3 security status cards -->
-    <div class="cards-3">
-      <div class="card">
-        <div class="card-eyebrow">Quantum resistant</div>
-        <div class="card-value">${present.has(277653) && (present.has(277650) || present.has(298387)) ? "Partial" : present.has(277653) ? "Yes" : "No"}</div>
-        <div class="card-sub">Plugin 277653 ${present.has(277653) ? "detected" : "not detected"}${present.has(277653) && (present.has(277650)||present.has(298387)) ? " — some services still classical" : ""}</div>
-      </div>
-      <div class="card">
-        <div class="card-eyebrow">Current encryption</div>
-        <div class="card-value">${present.has(277650)||present.has(298387) ? (present.has(277653) ? "Mixed" : "Classical") : present.has(277653) ? "Post-quantum" : "Unknown"}</div>
-        <div class="card-sub">Based on plugins 277650, 277653, 298387</div>
-      </div>
-      <div class="card">
-        <div class="card-eyebrow">Status</div>
-        <div class="card-value">${pillHtml(d.verdict_color, d.verdict)}</div>
-        <div class="card-sub">Tenable VM finding verdict</div>
-      </div>
-    </div>
+    ${d.notes.length ? `<div class="notes"><ul>${d.notes.map(n => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
 
-    <!-- Technical details -->
     <div class="section">
       <div class="section-header">Technical details</div>
       <div class="section-body">
         <div class="kv-grid">
-          <div class="kv-item">
-            <label>Operating system</label>
-            <div class="kv-val">${esc(d.os ?? "—")}</div>
-          </div>
-          <div class="kv-item">
-            <label>IPv4 address</label>
-            <div class="kv-val">${esc(d.ipv4 ?? "—")}</div>
-          </div>
-          <div class="kv-item">
-            <label>FQDNs / hostnames</label>
-            <div class="kv-val">${esc([...d.fqdns, ...d.hostnames].join(", ") || "—")}</div>
-          </div>
-          <div class="kv-item">
-            <label>PQC ciphers offered</label>
-            <div class="kv-val">${present.has(277653) ? "Yes (plugin 277653)" : "None detected"}</div>
-          </div>
-          <div class="kv-item">
-            <label>Services without PQC</label>
-            <div class="kv-val">${present.has(277650) ? "Yes (plugin 277650)" : "None detected"}</div>
-          </div>
-          <div class="kv-item">
-            <label>Shor's-vulnerable services</label>
-            <div class="kv-val">${present.has(298387) ? "Yes — see table below" : "None detected"}</div>
-          </div>
-          <div class="kv-item">
-            <label>TLS versions detected</label>
-            <div class="kv-val">${esc(tlsDetected.join(", ") || "—")}</div>
-          </div>
-          <div class="kv-item">
-            <label>Weak key exchange / algorithms</label>
-            <div class="kv-val">${weakKex > 0 ? `${weakKex} finding${weakKex > 1 ? "s" : ""}` : "None detected"}</div>
-          </div>
-          <div class="kv-item">
-            <label>Weak certificate crypto</label>
-            <div class="kv-val">${weakCert > 0 ? `${weakCert} finding${weakCert > 1 ? "s" : ""}` : "None detected"}</div>
-          </div>
-          <div class="kv-item">
-            <label>Detection method</label>
-            <div class="kv-val">${esc(detectionMethod)}</div>
-          </div>
-          <div class="kv-item">
-            <label>Last checked</label>
-            <div class="kv-val">${fmtDate(d.last_seen)}</div>
-          </div>
+          <div class="kv-item"><label>Operating system</label><div class="kv-val">${esc(d.os ?? "—")}</div></div>
+          <div class="kv-item"><label>IP addresses</label><div class="kv-val">${esc([d.ipv4, d.ipv6].filter(Boolean).join(", ") || "—")}</div></div>
+          <div class="kv-item"><label>Names</label><div class="kv-val">${esc(names.join(", ") || "—")}</div></div>
+          <div class="kv-item"><label>TLS versions detected</label><div class="kv-val">${esc(d.tls_versions.join(", ") || "—")}</div></div>
+          <div class="kv-item"><label>Classical weaknesses</label><div class="kv-val">${d.weakness_findings ? esc(d.weakness_findings) + " plugin(s)" : "None detected"}</div></div>
+          <div class="kv-item"><label>Last found</label><div class="kv-val">${fmtDate(d.last_seen)}</div></div>
+          <div class="kv-item"><label>Asset UUID</label><div class="kv-val mono">${esc(d.uuid)}</div></div>
+          <div class="kv-item"><label>Tenable</label><div class="kv-val"><a href="${esc(d.tenable_url)}" target="_blank" rel="noopener">Open asset in Tenable &rarr;</a></div></div>
         </div>
+        ${d.output_truncated ? `<div class="truncation-warn" style="margin-top:12px">Some plugin output was truncated by Tenable, so lists below may be incomplete. <a href="${esc(d.tenable_url)}" target="_blank" rel="noopener">View full output in Tenable &rarr;</a></div>` : ""}
+        ${raw}
       </div>
     </div>
 
-    <!-- Shor's cipher table -->
-    ${shorsBlock()}
+    ${servicesBlock(d)}
+    ${pluginTable(d)}
 
-    <!-- All PQC + crypto findings table -->
-    <div class="section">
-      <div class="section-header">PQC &amp; cryptography findings</div>
-      <div style="display:flex;gap:16px;padding:8px 0 12px;font-size:13px;color:var(--muted)">
-        <span><span style="color:var(--green);font-size:16px">●</span> Fired — positive signal</span>
-        <span><span style="color:var(--red);font-size:16px">●</span> Fired — risk signal</span>
-        <span><span style="color:var(--grey);font-size:16px">○</span> Not detected</span>
-      </div>
-      <div class="table-wrap" style="margin:0">
-        <table class="plugin-table">
-          <thead>
-            <tr>
-              <th style="width:28px"></th>
-              <th>Plugin ID</th>
-              <th>Name</th>
-              <th>Severity</th>
-              <th>Count</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${CAT_ORDER.flatMap(cat => {
-              const pids = byCategory[cat];
-              if (!pids || pids.length === 0) return [];
-              const label = CAT_LABELS[cat] || cat;
-              return [
-                `<tr class="cat-heading"><td colspan="5">${esc(label)}</td></tr>`,
-                ...pids.sort((a, b) => a - b).map(pluginRow)
-              ];
-            }).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- Recommendation box -->
-    <div class="rec-box">
-      <h3>Recommended remediation steps</h3>
-      <ul>
-        <li>Replace RSA and ECDHE key exchange with <strong>ML-KEM</strong> (CRYSTALS-Kyber) or hybrid PQC schemes on all exposed services.</li>
-        <li>Disable <strong>TLS 1.0, TLS 1.1, SSLv2, and SSLv3</strong> — these are no longer considered acceptable for any environment.</li>
-        <li>Remove <strong>3DES, RC4, and CBC-mode</strong> cipher suites from TLS configurations to eliminate SWEET32 and CBC padding attack exposure.</li>
-        <li>Rotate certificates signed with <strong>MD5 or SHA-1</strong> to SHA-256 or stronger; replace RSA keys below 2048 bits.</li>
-        <li>Where weak Kerberos encryption types (plugin 150481) are present, enforce <strong>AES256-CTS-HMAC-SHA1-96</strong> or stronger in Active Directory.</li>
-        <li>Re-scan with Tenable after changes to verify closure — look for plugin 277653 (quantum-safe) to appear and 277650 / 298387 to clear.</li>
-      </ul>
-    </div>
+    ${d.recommendations.length ? `<div class="rec-box">
+      <h3>Recommended next steps for this asset</h3>
+      <ul>${d.recommendations.map(r => `<li><strong>${esc(r.title)}</strong>${esc(r.detail)}</li>`).join("")}</ul>
+    </div>` : ""}
   `;
+  document.getElementById("show-absent").addEventListener("change", e => {
+    showAbsent = e.target.checked;
+    renderReport(lastData);
+  });
 }
 
-// ── Lookup ────────────────────────────────────────────────────────────────────
 async function lookup(uuid) {
   if (!uuid) return;
   document.getElementById("uuid-input").value = uuid;
   document.getElementById("report").innerHTML =
-    `<div style="padding:32px;text-align:center;color:var(--text-muted)">
-       <span class="spinner"></span> Fetching asset data…
-     </div>`;
+    `<div style="padding:32px;text-align:center;color:var(--text-muted)"><span class="spinner"></span> Fetching asset data…</div>`;
   try {
     const data = await apiFetch(`/api/asset/${encodeURIComponent(uuid)}`);
     if (!data) return;
     renderReport(data);
-    // Update URL without reloading
     history.replaceState(null, "", `/asset?uuid=${encodeURIComponent(uuid)}`);
   } catch (err) {
-    document.getElementById("report").innerHTML =
-      `<div class="alert error" style="max-width:600px">${esc(err.message)}</div>`;
+    document.getElementById("report").innerHTML = `<div class="alert error" style="max-width:600px">${esc(err.message)}</div>`;
   }
 }
 
-// ── Wire up controls ──────────────────────────────────────────────────────────
-document.getElementById("lookup-btn").addEventListener("click", () => {
-  lookup(document.getElementById("uuid-input").value.trim());
-});
+document.getElementById("lookup-btn").addEventListener("click", () => lookup(document.getElementById("uuid-input").value.trim()));
+document.getElementById("uuid-input").addEventListener("keydown", e => { if (e.key === "Enter") lookup(e.target.value.trim()); });
 
-document.getElementById("uuid-input").addEventListener("keydown", e => {
-  if (e.key === "Enter") lookup(e.target.value.trim());
-});
-
-// ── Deep-link via ?uuid= ──────────────────────────────────────────────────────
 checkConfigured().then(() => {
   const uuid = new URLSearchParams(window.location.search).get("uuid");
   if (uuid) lookup(uuid);

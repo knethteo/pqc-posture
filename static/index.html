@@ -10,8 +10,8 @@
 
 <nav class="nav">
   <div class="nav-logo">
-    <span class="nav-wordmark">tenable</span>
-    <span class="nav-badge">PQC Posture</span>
+    <span class="nav-wordmark">PQC Posture</span>
+    <span class="nav-badge">for Tenable VM</span>
   </div>
   <div class="nav-links">
     <a href="/" class="active">Fleet</a>
@@ -21,53 +21,62 @@
 </nav>
 
 <div class="disclaimer">
-  Personal project — not affiliated with or endorsed by any employer.
-  AI-generated tool: validate all output independently before acting. Use at your own risk.
+  Personal project — not affiliated with or endorsed by Tenable or any employer.
+  AI-assisted tool: validate all output independently before acting. Use at your own risk.
 </div>
 
 <main class="page">
   <div class="page-header">
     <h1>Post-quantum cryptography readiness</h1>
-    <p>Quantum-readiness verdicts for assets in your Tenable VM estate. Verdicts are derived solely from Nessus plugin results — no data is inferred or fabricated.</p>
+    <p>Per-service key-exchange verdicts for assets in your Tenable VM estate, derived only from Nessus plugin
+       results (277650, 277653, 298387 and related crypto checks). Nothing is inferred beyond what the plugins report.</p>
   </div>
 
-  <!-- Summary tiles -->
+  <!-- Summary tiles (click to filter) -->
   <div class="tiles">
-    <div class="tile">
+    <div class="tile clickable" data-verdict="not_safe">
       <div class="tile-label">Not quantum-safe</div>
-      <div class="tile-value red" id="tile-risk">—</div>
+      <div class="tile-value red" id="tile-not_safe">—</div>
     </div>
-    <div class="tile">
-      <div class="tile-label">Quantum-safe</div>
-      <div class="tile-value green" id="tile-safe">—</div>
+    <div class="tile clickable" data-verdict="partial">
+      <div class="tile-label">Partial</div>
+      <div class="tile-value amber" id="tile-partial">—</div>
     </div>
-    <div class="tile">
+    <div class="tile clickable" data-verdict="pq_kex">
+      <div class="tile-label">PQ key exchange</div>
+      <div class="tile-value green" id="tile-pq_kex">—</div>
+    </div>
+    <div class="tile clickable" data-verdict="unscanned">
       <div class="tile-label">Review</div>
-      <div class="tile-value amber" id="tile-review">—</div>
+      <div class="tile-value blue" id="tile-unscanned">—</div>
     </div>
-    <div class="tile">
+    <div class="tile clickable" data-verdict="no_data">
+      <div class="tile-label">No PQC data</div>
+      <div class="tile-value grey" id="tile-no_data">—</div>
+    </div>
+    <div class="tile clickable" data-verdict="">
       <div class="tile-label">Total assets</div>
       <div class="tile-value" id="tile-total">—</div>
+      <div class="tile-sub" id="tile-services"></div>
     </div>
   </div>
 
   <!-- Verdict legend -->
   <div class="legend">
-    <div class="legend-item"><span class="legend-dot red"></span><strong>Not quantum-safe</strong> — Plugin 277650 (Remote Services Not Using Post-Quantum Ciphers) or 298387 (Shor's Harvest Now Decrypt Later) fired, and 277653 did not. At least one service is confirmed to use classical cryptography only, with no post-quantum equivalent detected.</div>
-    <div class="legend-item"><span class="legend-dot green"></span><strong>Quantum-safe</strong> — Plugin 277653 (Remote Services Using Post-Quantum Ciphers) fired, and neither 277650 nor 298387 fired. All scanned services offer post-quantum ciphers; no classical-only services were detected.</div>
-    <div class="legend-item"><span class="legend-dot amber"></span><strong>Review</strong> — Two distinct triggers: (1) Both a not-safe signal (277650 or 298387) and 277653 fired — partial PQC adoption; some services are quantum-safe while others still use classical cryptography. (2) No core PQC plugins have fired on this asset, but crypto-adjacent weakness plugins (weak key exchange, legacy TLS, weak certificates) were found — quantum posture is unknown until 277650 or 277653 scans this asset.</div>
-    <div class="legend-item"><span class="legend-dot grey"></span><strong>No PQC data</strong> — No core PQC plugins (277650–277654, 298387) and no crypto-adjacent weakness plugins have fired. The asset appeared in scan results for an unrelated reason. Quantum posture is completely unknown.</div>
+    <div class="legend-item"><span class="legend-dot red"></span><strong>Not quantum-safe</strong> — No scanned service offers a post-quantum key exchange (277650, or 298387 without 277653, on every port). Traffic recorded today could be decrypted once a cryptographically relevant quantum computer exists.</div>
+    <div class="legend-item"><span class="legend-dot amber"></span><strong>Partial</strong> — Some services offer a PQ key exchange (277653) and others do not.</div>
+    <div class="legend-item"><span class="legend-dot green"></span><strong>PQ key exchange</strong> — Every scanned service offers a PQ key exchange (277653). 298387 on the same port only means classical groups are still accepted for older clients, the normal hybrid setup. This covers key exchange only; certificates and signatures remain classical.</div>
+    <div class="legend-item"><span class="legend-dot blue"></span><strong>Review</strong> — Classical crypto weaknesses (weak DH, legacy TLS, weak SSH algorithms or certificates) were found, but no PQC plugin has reported on this asset yet. Run a scan that includes 277650/277653.</div>
+    <div class="legend-item"><span class="legend-dot grey"></span><strong>No PQC data</strong> — Only inventory plugins fired (cipher lists, TLS versions, certificate info). Posture unknown.</div>
   </div>
 
-  <!-- Search toolbar -->
+  <!-- Toolbar -->
   <div class="toolbar">
-    <input
-      id="search"
-      class="search-input"
-      type="search"
-      placeholder="Search by name, IP or OS…"
-      autocomplete="off"
-    />
+    <input id="search" class="search-input" type="search" placeholder="Search by name, IP or OS…" autocomplete="off" />
+    <span class="spacer"></span>
+    <span class="status" id="status"></span>
+    <button class="btn btn-secondary" id="csv-btn" type="button">Export CSV</button>
+    <button class="btn btn-secondary" id="refresh-btn" type="button">Refresh from Tenable</button>
   </div>
 
   <!-- Table -->
@@ -78,61 +87,76 @@
           <th data-col="name">Asset name <span class="sort-icon"></span></th>
           <th data-col="ipv4">IP address <span class="sort-icon"></span></th>
           <th data-col="os">OS <span class="sort-icon"></span></th>
-          <th data-col="verdict">Verdict <span class="sort-icon"></span></th>
-          <th data-col="pqc_findings"># PQC findings <span class="sort-icon"></span></th>
-          <th data-col="last_seen">Last seen <span class="sort-icon"></span></th>
+          <th data-col="verdict_rank">Verdict <span class="sort-icon"></span></th>
+          <th data-col="services_pq">PQ services <span class="sort-icon"></span></th>
+          <th data-col="weakness_findings">Weaknesses <span class="sort-icon"></span></th>
+          <th data-col="last_seen">Last found <span class="sort-icon"></span></th>
         </tr>
       </thead>
       <tbody id="tbody">
-        <tr class="loading-row">
-          <td colspan="6">
-            <span class="spinner"></span> Loading assets from Tenable…
-          </td>
-        </tr>
+        <tr class="loading-row"><td colspan="7"><span class="spinner"></span> Loading assets from Tenable…</td></tr>
       </tbody>
     </table>
     <div id="pagination" class="pagination"></div>
   </div>
+
+  <!-- Context: deadlines and ecosystem facts -->
+  <div class="context" id="context"></div>
 </main>
 
 <footer>
   Data source: <a href="https://cloud.tenable.com" target="_blank" rel="noopener">Tenable Vulnerability Management</a>
-  via Workbench API &mdash; plugins 277650, 277651, 277652, 277653, 277654, 298387 and related crypto-agility checks.
-  Results reflect the last 30 days of scan activity. Cached for 10 min.
+  vulnerability export. Open and reopened findings from the last <span id="lookback">30</span> days. Cached for 10 minutes.
 </footer>
 
 <script src="/static/app.js"></script>
 <script>
   const PAGE_SIZE = 20;
-  let allAssets  = [];
-  let sortCol    = "name";
-  let sortDir    = 1;
+  let allAssets = [];
+  let sortCol = "verdict_rank";
+  let sortDir = 1;
   let currentPage = 1;
-  let isLoading  = false;
+  let isLoading = false;
+  let verdictFilter = "";
 
   // ── Filtering + sorting (client-side) ────────────────────────────────────────
   function getFiltered() {
     const q = document.getElementById("search").value.trim().toLowerCase();
-    let filtered = q
-      ? allAssets.filter(a =>
-          (a.name || "").toLowerCase().includes(q) ||
-          (a.ipv4 || "").toLowerCase().includes(q) ||
-          (a.os   || "").toLowerCase().includes(q))
-      : allAssets;
-    return [...filtered].sort((a, b) => {
+    const filtered = allAssets.filter(a =>
+      (!verdictFilter || a.verdict_key === verdictFilter) &&
+      (!q || (a.name || "").toLowerCase().includes(q) ||
+             (a.ipv4 || "").toLowerCase().includes(q) ||
+             (a.os   || "").toLowerCase().includes(q)));
+    return filtered.sort((a, b) => {
       const av = a[sortCol] ?? "";
       const bv = b[sortCol] ?? "";
-      return av < bv ? -sortDir : av > bv ? sortDir : 0;
+      if (av < bv) return -sortDir;
+      if (av > bv) return sortDir;
+      return (a.name || "").localeCompare(b.name || "");
     });
   }
 
   // ── Tiles ─────────────────────────────────────────────────────────────────────
   function updateTiles() {
-    document.getElementById("tile-risk").textContent   = allAssets.filter(a => a.verdict_color === "red").length;
-    document.getElementById("tile-safe").textContent   = allAssets.filter(a => a.verdict_color === "green").length;
-    document.getElementById("tile-review").textContent = allAssets.filter(a => a.verdict_color === "amber").length;
-    document.getElementById("tile-total").textContent  = allAssets.length + (isLoading ? "…" : "");
+    for (const k of ["not_safe", "partial", "pq_kex", "unscanned", "no_data"]) {
+      document.getElementById(`tile-${k}`).textContent = allAssets.filter(a => a.verdict_key === k).length;
+    }
+    document.getElementById("tile-total").textContent = allAssets.length + (isLoading ? "…" : "");
+    const svc = allAssets.reduce((s, a) => s + (a.services_total || 0), 0);
+    const pq  = allAssets.reduce((s, a) => s + (a.services_pq || 0), 0);
+    document.getElementById("tile-services").textContent =
+      svc ? `${pq} of ${svc} services offer PQ (${Math.round(100 * pq / svc)}%)` : "";
   }
+
+  document.querySelectorAll(".tile.clickable").forEach(t => {
+    t.addEventListener("click", () => {
+      verdictFilter = (verdictFilter === t.dataset.verdict) ? "" : t.dataset.verdict;
+      document.querySelectorAll(".tile.clickable").forEach(x =>
+        x.classList.toggle("selected", verdictFilter !== "" && x.dataset.verdict === verdictFilter));
+      currentPage = 1;
+      renderTable();
+    });
+  });
 
   // ── Render table + pagination ─────────────────────────────────────────────────
   let renderPending = false;
@@ -148,63 +172,82 @@
     const total      = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (currentPage > totalPages) currentPage = totalPages;
-
     const start = (currentPage - 1) * PAGE_SIZE;
     const page  = filtered.slice(start, start + PAGE_SIZE);
+    const tbody = document.getElementById("tbody");
 
     if (total === 0 && isLoading) {
-      document.getElementById("tbody").innerHTML =
-        `<tr class="loading-row"><td colspan="6"><span class="spinner"></span> Fetching assets…</td></tr>`;
+      // keep the progress row written by the stream handler
     } else if (total === 0) {
-      document.getElementById("tbody").innerHTML =
-        `<tr><td colspan="6"><div class="empty">No assets match the current filter.</div></td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7"><div class="empty">No assets match the current filter.</div></td></tr>`;
     } else {
-      document.getElementById("tbody").innerHTML = page.map(a => `
-        <tr onclick="window.location='/asset?uuid=${esc(a.uuid)}'">
+      tbody.innerHTML = page.map(a => `
+        <tr data-uuid="${esc(a.uuid)}">
           <td class="name-cell">${esc(a.name)}</td>
           <td class="muted">${esc(a.ipv4 ?? "—")}</td>
-          <td class="muted">${esc(a.os  ?? "—")}</td>
+          <td class="muted">${esc(a.os ?? "—")}</td>
           <td>${pillHtml(a.verdict_color, a.verdict)}</td>
-          <td>${esc(a.pqc_findings)}</td>
+          <td class="services-cell">${a.services_total ? `${esc(a.services_pq)} / ${esc(a.services_total)}` : "—"}</td>
+          <td>${esc(a.weakness_findings || "—")}</td>
           <td class="muted">${fmtDate(a.last_seen)}</td>
         </tr>`).join("");
     }
 
-    // Pagination bar
     const pg = document.getElementById("pagination");
     if (total === 0) { pg.innerHTML = ""; return; }
-    const loadNote = isLoading ? ` <span style="opacity:.6">(loading…)</span>` : "";
     pg.innerHTML = `
-      <span>Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total}${loadNote}</span>
+      <span>Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total}</span>
       <div class="page-btns">
-        <button class="page-btn" onclick="goPage(${currentPage - 1})" ${currentPage === 1 ? "disabled" : ""}>← Prev</button>
+        <button class="page-btn" data-page="${currentPage - 1}" ${currentPage === 1 ? "disabled" : ""}>← Prev</button>
         <span class="page-num">Page ${currentPage} of ${totalPages}</span>
-        <button class="page-btn" onclick="goPage(${currentPage + 1})" ${currentPage === totalPages ? "disabled" : ""}>Next →</button>
+        <button class="page-btn" data-page="${currentPage + 1}" ${currentPage === totalPages ? "disabled" : ""}>Next →</button>
       </div>`;
   }
 
-  function goPage(n) {
+  document.getElementById("tbody").addEventListener("click", e => {
+    const row = e.target.closest("tr[data-uuid]");
+    if (row) window.location = `/asset?uuid=${encodeURIComponent(row.dataset.uuid)}`;
+  });
+  document.getElementById("pagination").addEventListener("click", e => {
+    const btn = e.target.closest("button[data-page]");
+    if (!btn || btn.disabled) return;
     const totalPages = Math.max(1, Math.ceil(getFiltered().length / PAGE_SIZE));
-    currentPage = Math.max(1, Math.min(n, totalPages));
+    currentPage = Math.max(1, Math.min(parseInt(btn.dataset.page, 10), totalPages));
     renderTable();
     window.scrollTo({ top: 0, behavior: "smooth" });
-  }
+  });
 
   // ── Streaming load ────────────────────────────────────────────────────────────
+  function setStatus(text) { document.getElementById("status").textContent = text; }
+
   function load() {
-    isLoading   = true;
-    allAssets   = [];
+    isLoading = true;
+    allAssets = [];
     currentPage = 1;
-    renderTable();
+    document.getElementById("tbody").innerHTML =
+      `<tr class="loading-row"><td colspan="7"><span class="spinner"></span> Requesting vulnerability export from Tenable… large estates can take a few minutes.</td></tr>`;
     updateTiles();
+    setStatus("");
 
     const evtSource = new EventSource("/api/pqc-assets/stream");
-
     evtSource.onmessage = e => {
       const data = JSON.parse(e.data);
+      if (data.progress !== undefined) {
+        document.getElementById("tbody").innerHTML =
+          `<tr class="loading-row"><td colspan="7"><span class="spinner"></span> Export running — ${esc(data.progress)} findings received…</td></tr>`;
+        return;
+      }
+      if (data.error) {
+        evtSource.close();
+        isLoading = false;
+        document.getElementById("tbody").innerHTML =
+          `<tr><td colspan="7" style="padding:20px;color:var(--red)">${esc(data.error)}</td></tr>`;
+        return;
+      }
       if (data.done) {
         evtSource.close();
         isLoading = false;
+        if (data.fetched_at) setStatus(`Data as of ${new Date(data.fetched_at * 1000).toLocaleTimeString()}`);
         updateTiles();
         renderTable();
         return;
@@ -213,18 +256,38 @@
       updateTiles();
       scheduleRender();
     };
-
     evtSource.onerror = () => {
       evtSource.close();
+      if (!isLoading) return;
       isLoading = false;
       if (allAssets.length === 0) {
         document.getElementById("tbody").innerHTML =
-          `<tr><td colspan="6" style="padding:20px;color:var(--red)">Connection error — check configuration.</td></tr>`;
+          `<tr><td colspan="7" style="padding:20px;color:var(--red)">Connection error — check the server and configuration.</td></tr>`;
       } else {
         renderTable();
       }
     };
   }
+
+  document.getElementById("refresh-btn").addEventListener("click", async () => {
+    await fetch("/api/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    load();
+  });
+
+  // ── CSV export of the current filter ──────────────────────────────────────────
+  document.getElementById("csv-btn").addEventListener("click", () => {
+    const cols = ["name", "ipv4", "os", "verdict", "services_pq", "services_total", "weakness_findings", "last_seen", "uuid"];
+    const cell = v => {
+      let s = String(v ?? "");
+      if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;  // keep spreadsheets from evaluating formulas
+      return `"${s.replace(/"/g, '""')}"`;
+    };
+    const rows = [cols.join(","), ...getFiltered().map(a => cols.map(c => cell(a[c])).join(","))];
+    const url = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
+    const link = Object.assign(document.createElement("a"), { href: url, download: `pqc-posture-${new Date().toISOString().slice(0, 10)}.csv` });
+    link.click();
+    URL.revokeObjectURL(url);
+  });
 
   // ── Sort headers ──────────────────────────────────────────────────────────────
   document.querySelectorAll("thead th[data-col]").forEach(th => {
@@ -246,7 +309,31 @@
     searchTimer = setTimeout(() => { currentPage = 1; renderTable(); }, 150);
   });
 
+  // ── Context panel ─────────────────────────────────────────────────────────────
+  async function loadContext() {
+    const c = await apiFetch("/api/context").catch(() => null);
+    if (!c) return;
+    document.getElementById("lookback").textContent = c.lookback_days;
+    const today = new Date().toISOString().slice(0, 10);
+    document.getElementById("context").innerHTML = `
+      <div class="context-card">
+        <h2>Migration deadlines</h2>
+        ${c.deadlines.map(d => `
+          <div class="deadline ${d.date < today ? "past" : ""}">
+            <span class="date">${esc(d.date.slice(0, 7))}</span>
+            <span class="who">${esc(d.who)}</span>
+            <span><a href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.what)}</a></span>
+          </div>`).join("")}
+        <div class="context-note">Compiled ${esc(c.as_of)}. Dates are end-of-period targets from the linked sources; check them before relying on them.</div>
+      </div>
+      <div class="context-card">
+        <h2>State of play</h2>
+        ${c.facts.map(f => `<div class="fact"><a href="${esc(f.url)}" target="_blank" rel="noopener">${esc(f.text)}</a></div>`).join("")}
+      </div>`;
+  }
+
   // ── Init ──────────────────────────────────────────────────────────────────────
+  loadContext();
   checkConfigured().then(() => load());
 </script>
 </body>

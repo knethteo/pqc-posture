@@ -1,98 +1,85 @@
 ---
 name: pqc-posture
-description: "Check Post-Quantum Cryptography readiness across your Tenable VM asset fleet. Starts the PQC Posture dashboard if it isn't running, then surfaces a live fleet summary — total assets, how many are quantum-safe vs not-safe vs under review — and opens the browser to the full dashboard. Use when the user asks about PQC posture, quantum-safe status, or wants to see which assets are vulnerable to harvest-now-decrypt-later attacks."
+description: "Check post-quantum cryptography (PQC) readiness across a Tenable VM asset fleet. Starts the PQC Posture dashboard if it isn't running, then summarises the fleet in chat: how many assets offer post-quantum key exchange on every service, on some, or on none, plus the worst hosts. Use when the user asks about PQC posture, quantum-safe status, ML-KEM rollout, or which assets are exposed to harvest-now-decrypt-later."
 ---
 
 # PQC Posture skill
 
-Surface a live Post-Quantum Cryptography (PQC) posture summary from Tenable Vulnerability Management and open the dashboard.
-
-## What this skill does
-
-1. Ensures the PQC Posture server is running (starts it if not)
-2. Calls `/api/pqc-assets` to fetch the current fleet state
-3. Prints a concise posture summary in chat
-4. Opens the browser to the fleet dashboard
+Summarise PQC posture from Tenable Vulnerability Management using this repo's dashboard API.
 
 ## Step 1 — Ensure the server is running
 
-Check whether the server is already listening on port 8000:
+Run commands from the repository root (the directory containing `main.py`).
 
 ```bash
 curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/api/status
 ```
 
-If the response is `200`, the server is up — skip to Step 2.
-
-If not (connection refused or non-200), start it:
+If the result is not `200`, start the server in the background and poll `/api/status` for up to 10 seconds:
 
 ```bash
-cd /path/to/pqc-posture          # adjust to the actual project root
-source .venv/bin/activate
-uvicorn main:app --port 8000 &
+test -d .venv || (python3 -m venv .venv && .venv/bin/pip install -q -r requirements.txt)
+.venv/bin/uvicorn main:app --port 8000 > /tmp/pqc-posture.log 2>&1 &
 ```
 
-Wait up to 5 seconds for the server to become ready by polling `/api/status`. Once it returns `200`, proceed.
+If `/api/status` returns `{"configured": false}`, stop. Tell the user to set `TIO_ACCESS_KEY` / `TIO_SECRET_KEY`
+in `.env`, or to enter keys at http://localhost:8000/settings. Never read, print or echo key values.
 
-If the server fails to start, check whether API keys are configured by reading `.tio_keys` or the `.env` file. If keys are missing, tell the user to visit http://localhost:8000/setup or set `TIO_ACCESS_KEY` / `TIO_SECRET_KEY` in `.env`.
-
-## Step 2 — Fetch the fleet data
+## Step 2 — Fetch the fleet
 
 ```bash
-curl -s http://localhost:8000/api/pqc-assets
+curl -s --max-time 900 http://localhost:8000/api/pqc-assets
 ```
 
-The response is a JSON array of asset objects. Each asset has:
-- `verdict` — one of `"Not Quantum-Safe"`, `"Quantum-Safe"`, `"Review"`, `"No PQC data"`
-- `hostname` — primary hostname
-- `ipv4` — list of IPs
-- `pqc_count` — number of PQC-related plugin hits
-- `last_seen` — ISO timestamp
+The first call runs a Tenable vulnerability export and can take several minutes on large estates. Later calls use a
+10-minute cache. The response is a JSON object:
+
+- `summary`: counts keyed by verdict (`not_safe`, `partial`, `pq_kex`, `unscanned`, `no_data`), plus `total`,
+  `services_total` and `services_pq`.
+- `assets`: a list. Each asset has `uuid`, `name`, `ipv4`, `os`, `verdict` (label), `verdict_key`,
+  `services_pq`, `services_total`, `weakness_findings` and `last_seen`.
+- `fetched_at`: a Unix timestamp.
+
+An HTTP 502 means Tenable rejected or failed the request. Show the `detail` message.
 
 ## Step 3 — Summarise in chat
 
-Tally the verdicts and present a brief posture summary. Example format:
-
 ```
-PQC Posture — <date>
-────────────────────────────────
-Total assets scanned:  <N>
-Not Quantum-Safe:      <N>  (need immediate attention)
-Review:                <N>  (partial or unknown coverage)
-Quantum-Safe:          <N>
-No PQC data:           <N>
+PQC posture — <date of fetched_at>
+────────────────────────────────────────
+Assets:                     <total>
+Not quantum-safe:           <not_safe>   no service offers PQ key exchange
+Partial:                    <partial>    some services offer PQ
+PQ key exchange:            <pq_kex>     every scanned service offers PQ
+Review (not PQC-scanned):   <unscanned>  classical weaknesses, no PQC plugin data
+No PQC data:                <no_data>
+Services offering PQ:       <services_pq> of <services_total> (<pct>%)
 
-Top at-risk hosts:
-  • <hostname> (<IP>) — <pqc_count> findings
-  • ...
+Worst hosts (not_safe first, then partial; most weaknesses first):
+  • <name> (<ipv4>) — <verdict>, <services_pq>/<services_total> PQ services, <weakness_findings> weaknesses
+  …up to 5
 
 Dashboard: http://localhost:8000
 ```
 
-If the fleet is empty (zero assets returned), note that PQC plugins (277650, 277653, 298387) may not have run yet on this tenant. This is expected for new setups.
+Add one line of caveat: "PQ key exchange" covers harvest-now-decrypt-later only. Certificates and signatures remain
+classical.
 
-## Step 4 — Open the browser
-
-```bash
-open http://localhost:8000        # macOS
-# or: xdg-open http://localhost:8000   (Linux)
-# or: start http://localhost:8000      (Windows)
-```
-
-Tell the user the dashboard is open and point them to the asset detail page for any high-priority hosts: `http://localhost:8000/asset?uuid=<uuid>`.
+If `total` is 0, say that no PQC-relevant findings exist in the lookback window. Plugins 277650/277653/298387 may not
+have run yet, or the scan policy may exclude them.
 
 ## Args
 
-The skill accepts an optional `--asset <uuid>` argument. When provided, skip the fleet summary and go straight to fetching and summarising that single asset:
+`--asset <uuid>`: skip the fleet and run `curl -s http://localhost:8000/api/asset/<uuid>`. Report:
 
-```bash
-curl -s http://localhost:8000/api/asset/<uuid>
-```
-
-Present the asset's verdict, encryption methods, plugin hits, and a link to its detail page.
+- `verdict`;
+- each entry in `services`: `display`, `status`, the names in `pq_algorithms` and whether `classical_fallback` is set;
+- the `notes`;
+- the `title` of each item in `recommendations`;
+- the link `http://localhost:8000/asset?uuid=<uuid>`.
 
 ## Notes
 
-- Server runs in the background. If the user wants to stop it: `kill $(lsof -ti:8000)`.
-- Cache TTL is 10 minutes. To force a refresh, restart the server.
-- Keys are read from `.env` or `.tio_keys` (both gitignored). Never expose them in chat output.
+- To open the dashboard: `open http://localhost:8000` (macOS) or `xdg-open` (Linux).
+- To stop the server: `kill $(lsof -ti:8000)`.
+- To force fresh data: `curl -s -X POST -H 'Content-Type: application/json' -d '{}' http://localhost:8000/api/refresh`.
