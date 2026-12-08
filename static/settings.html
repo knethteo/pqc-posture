@@ -10,8 +10,8 @@
 
 <nav class="nav">
   <div class="nav-logo">
-    <span class="nav-wordmark">tenable</span>
-    <span class="nav-badge">PQC Posture</span>
+    <span class="nav-wordmark">PQC Posture</span>
+    <span class="nav-badge">for Tenable VM</span>
   </div>
   <div class="nav-links">
     <a href="/">Fleet</a>
@@ -21,8 +21,8 @@
 </nav>
 
 <div class="disclaimer">
-  Personal project — not affiliated with or endorsed by any employer.
-  AI-generated tool: validate all output independently before acting. Use at your own risk.
+  Personal project — not affiliated with or endorsed by Tenable or any employer.
+  AI-assisted tool: validate all output independently before acting. Use at your own risk.
 </div>
 
 <main class="page">
@@ -41,8 +41,12 @@
       <h1>Connect to Tenable</h1>
       <p>
         Enter your Tenable Vulnerability Management API credentials.
-        Keys are stored locally on the server only and are never sent to your browser.
+        Keys are stored on the server in an owner-only file (<code>.tio_keys</code>) and are never sent back to your browser.
+        A read-only API user is enough: the dashboard only runs vulnerability exports.
       </p>
+      <div id="env-note" class="alert" style="display:none;background:var(--blue-bg);color:var(--blue)">
+        Keys are set by <code>TIO_ACCESS_KEY</code> / <code>TIO_SECRET_KEY</code> in the environment. Change them there and restart.
+      </div>
 
       <form id="setup-form">
         <div class="form-group">
@@ -144,10 +148,11 @@ async function loadStatus() {
 
     const rows = [
       ["Container UUID",   d.container_id   ?? "—"],
-      ["Container name",   d.container_name ?? "—"],
       ["Region",           d.region         ?? "—"],
       ["Licence type",     d.licence        ?? "—"],
       ["Access key",       d.access_key_hint ?? "—"],
+      ["Key source",       d.keys_from_env ? "Environment" : "Settings page"],
+      ...(d.error ? [["Error", d.error]] : []),
     ];
 
     el.innerHTML = `
@@ -170,6 +175,13 @@ async function loadStatus() {
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────
+fetch("/api/status").then(r => r.json()).then(s => {
+  if (s.keys_from_env) {
+    document.getElementById("env-note").style.display = "block";
+    document.querySelectorAll("#setup-form input, #setup-form button").forEach(el => el.disabled = true);
+  }
+}).catch(() => {});
+
 const initTab = new URLSearchParams(window.location.search).get("tab") || "setup";
 activateTab(initTab);
 </script>

@@ -1,30 +1,30 @@
 // ── Verdict helpers ──────────────────────────────────────────────────────────
 const VERDICT_LABELS = {
   red:   "Not Quantum-Safe",
-  green: "Quantum-Safe",
-  amber: "Review",
+  amber: "Partial",
+  green: "PQ Key Exchange",
+  blue:  "Review",
   grey:  "No PQC data",
 };
 
 function pillHtml(color, label) {
-  return `<span class="pill ${color}">${label ?? VERDICT_LABELS[color] ?? color}</span>`;
+  const c = Object.prototype.hasOwnProperty.call(VERDICT_LABELS, color) ? color : "grey";
+  return `<span class="pill ${c}">${esc(label ?? VERDICT_LABELS[c])}</span>`;
 }
 
 // ── Date formatting ──────────────────────────────────────────────────────────
 function fmtDate(iso) {
   if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleDateString("en-GB", {
-      day: "2-digit", month: "short", year: "numeric",
-    });
-  } catch { return iso; }
+  const d = new Date(iso);
+  if (isNaN(d)) return String(iso);
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 }
 
 // ── API fetch wrapper ─────────────────────────────────────────────────────────
-async function apiFetch(path) {
-  const res = await fetch(path);
+async function apiFetch(path, opts) {
+  const res = await fetch(path, opts);
   if (res.status === 401) {
-    window.location.href = "/setup";
+    window.location.href = "/settings";
     return null;
   }
   if (!res.ok) {
@@ -45,11 +45,12 @@ async function checkConfigured() {
   }
 }
 
-// ── Escape HTML ───────────────────────────────────────────────────────────────
+// ── Escape HTML (text and attribute values) ──────────────────────────────────
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }

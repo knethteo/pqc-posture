@@ -1,164 +1,194 @@
 # PQC Posture
 
-Post-Quantum Cryptography readiness dashboard for Tenable Vulnerability Management (Tenable.io).
+Post-quantum cryptography (PQC) readiness dashboard for Tenable Vulnerability Management (Tenable.io).
+
+It reads Nessus findings from one Tenable vulnerability export. It classifies every scanned service by whether it
+offers a post-quantum key exchange, and gives each asset a verdict:
+
+- a fleet view, filterable by verdict;
+- an asset view with per-service detail and remediation steps for that asset's findings;
+- the migration deadlines that apply.
+
+> Personal project, not affiliated with or endorsed by Tenable. Validate the output before acting on it.
 
 ## Screenshots
 
-**Fleet view** — summary tiles (Not Quantum-Safe / Quantum-Safe / Review / Total Assets) with a searchable asset table showing each host's verdict, PQC finding count, and last-seen date.
+Both screenshots use synthetic demo data (`scripts/demo_server.py`).
 
-![Fleet view](docs/screenshots/SCR-20260622-seag-2.png)
+**Fleet view.** Verdict tiles (click to filter), the share of services that offer PQ, the asset table, migration
+deadlines and the current state of play.
 
-**Asset detail** — per-host breakdown showing quantum-resistance status, current encryption method, technical details (OS, IPv6, FQDNs, TLS versions, weak services), and a table of ciphers vulnerable to Shor's algorithm detected by plugin 298387.
+![Fleet view](docs/screenshots/fleet.png)
 
-![Asset detail](docs/screenshots/SCR-20260622-seuf.png)
+**Asset detail.** Per-service status and the PQ algorithms each service offers (hybrid ML-KEM, pure ML-KEM, sntrup761
+or obsolete Kyber drafts), its Shor-vulnerable key exchange, every crypto plugin that fired, and remediation steps.
 
-## Use as a Claude Code skill
-
-If you use [Claude Code](https://claude.ai/code), you can invoke PQC Posture directly from the chat with `/pqc-posture` — no browser required. Claude will start the server, fetch your fleet, and print a live posture summary (not-safe / safe / review counts and top at-risk hosts) in the conversation.
-
-### Setup
-
-1. Clone this repo — the skill file is already in `.claude/skills/pqc-posture/SKILL.md` and will be picked up automatically by Claude Code.
-
-2. Configure your API keys (see [Step 4](#step-4--configure-your-api-keys) below).
-
-3. In Claude Code, type:
-
-```
-/pqc-posture
-```
-
-To drill into a specific asset by UUID:
-
-```
-/pqc-posture --asset <uuid>
-```
-
----
+![Asset detail](docs/screenshots/asset.png)
 
 ## Quick start
 
-### Prerequisites
+Requirements: Python 3.11+ (pyTenable 26.x needs it).
 
-- [Python 3.9+](https://www.python.org/downloads/)
-- [Git](https://git-scm.com/downloads) — or just download the ZIP from GitHub
-
-### Step 1 — Get the code
-
-**Option A: Git clone**
 ```bash
 git clone https://github.com/knethteo/pqc-posture.git
 cd pqc-posture
-```
-
-**Option B: Download ZIP**  
-Click **Code → Download ZIP** on GitHub, unzip it, then open a terminal inside the `pqc-posture` folder.
-
-### Step 2 — Create a virtual environment
-
-**Mac / Linux**
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-**Windows — Command Prompt**
-```bat
-python -m venv .venv
-.venv\Scripts\activate
-```
-
-**Windows — PowerShell**
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-```
-
-### Step 3 — Install dependencies
-
-```bash
+python3 -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+cp .env.example .env                                 # then add TIO_ACCESS_KEY / TIO_SECRET_KEY
+uvicorn main:app --port 8000
 ```
 
-### Step 4 — Configure your API keys
+Open http://localhost:8000. Without keys, the app sends you to the settings page, where you can enter them.
 
-**Mac / Linux**
-```bash
-cp .env.example .env
-```
+**No Tenable account?** Run `python scripts/demo_server.py` and open http://localhost:8000 to see the dashboard on
+synthetic data.
 
-**Windows**
-```bat
-copy .env.example .env
-```
-
-Open the `.env` file in any text editor and replace the placeholder values with your Tenable API keys:
-```
-TIO_ACCESS_KEY=your_tenable_access_key_here
-TIO_SECRET_KEY=your_tenable_secret_key_here
-```
-
-> Don't have keys yet? Skip this step — the app will redirect you to the in-app setup page at http://localhost:8000/setup where you can enter them.
-
-### Step 5 — Run the app
-
-```bash
-uvicorn main:app --reload --port 8000
-```
-
-Open http://localhost:8000
-
-## Docker (alternative to Quick Start)
-
-If you have [Docker](https://www.docker.com/get-started/) installed, you can skip the Python/venv setup entirely and run the app in a container instead.
-
-Make sure you've completed Step 4 (configure your `.env` file) first, then:
+### Docker
 
 ```bash
 docker build -t pqc-posture .
-docker run -p 8000:8000 --env-file .env pqc-posture
+docker run --rm -p 127.0.0.1:8000:8000 --env-file .env -v pqc-posture-data:/data pqc-posture
 ```
 
-## API keys
+The image runs as a non-root user. `.dockerignore` keeps `.env` and `.tio_keys` out of the image. Keys saved from the
+settings page go to the `/data` volume.
 
-Keys are read from environment variables `TIO_ACCESS_KEY` / `TIO_SECRET_KEY` (via `.env` or Docker `--env-file`).  
-You can also enter them via the in-app setup page — they are stored locally in `.tio_keys` (gitignored) and never sent to the browser.
+## Use as a Claude Code skill
+
+The repo ships `.claude/skills/pqc-posture/SKILL.md`. In Claude Code, run `/pqc-posture` from the repo directory for
+a posture summary in chat, or `/pqc-posture --asset <uuid>` for one host.
+
+## How verdicts work
+
+All six core PQC plugins are Info severity and report **per port**. TLS and SSH are covered. Names were checked on
+tenable.com/plugins on 2026-12-08.
+
+| Plugin | Name | Used for |
+|---|---|---|
+| 277653 | Remote Services Using Post-Quantum Ciphers | The service offers a PQ key exchange. The output lists the algorithms. |
+| 277650 | Remote Services Not Using Post-Quantum Ciphers | The service offers no PQ key exchange. |
+| 298387 | Shor's Harvest Now Decrypt Later | The service offers Shor-breakable key establishment (RSA, DH, ECDH). |
+| 277651 / 277652 / 277654 | PQ X509 Signature Algorithms / Target Cipher Inventory / TLS Supported Groups | Inventory only. 277652 is off by default; turn it on with the Cryptographic Inventory scan template. |
+
+**Per service.** A port with 277653 is a **PQ** service. A port with 277650, or with 298387 and no 277653, is
+**classical**.
+
+A port with both 277653 and 298387 is still **PQ**. It offers ML-KEM to clients that support it and keeps classical
+groups as a fallback for older clients. Nearly every hybrid deployment looks like this. The asset page labels such
+ports "+ classical fallback".
+
+Some services offer only pre-standard Kyber draft groups (e.g. `X25519Kyber768Draft00`). Clients have dropped those,
+so the tool counts these services as classical.
+
+**Per asset.**
+
+| Verdict | Condition |
+|---|---|
+| **Not Quantum-Safe** (red) | Every service with PQC data is classical. |
+| **Partial** (amber) | Some services are PQ, others classical. |
+| **PQ Key Exchange** (green) | Every service with PQC data offers a PQ key exchange. |
+| **Review** (blue) | No PQC plugin has reported, but classical weaknesses were found: weak DH, export ciphers, RC4/3DES, legacy TLS, weak SSH algorithms, Terrapin, weak certificate keys or hashes, weak Kerberos. Scan it with the PQC plugins. |
+| **No PQC data** (grey) | Only inventory plugins fired (cipher lists, TLS versions, certificate info). |
+
+"PQ Key Exchange" means protection against harvest-now-decrypt-later. It does **not** cover authentication:
+certificates and signatures stay classical on almost every endpoint. The public WebPKI is expected to move to
+Merkle Tree Certificates, not ML-DSA X.509 (Chrome's quantum-resistant root program v1.0, 2026-12-04). So the
+dashboard does not score missing PQ certificates as a defect.
+
+Tenable does not document the format of 277653's output. The tool matches known algorithm names: X25519MLKEM768,
+SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512/768/1024, mlkem768x25519-sha256, sntrup761x25519-sha512 and the Kyber
+drafts. If none match, the asset page says so and shows the raw output.
+
+The full plugin catalogue, with roles and categories, is `PLUGINS` in `posture.py`.
+
+## Data collection
+
+- One `tio.exports.vulns` job, filtered to the catalogue's plugin IDs, all severities, state OPEN/REOPENED, last found
+  within `PQC_LOOKBACK_DAYS` (default 30). Output and ports are included.
+- The result is held in memory for `PQC_CACHE_TTL` seconds (default 600). Only one export runs at a time. **Refresh
+  from Tenable** clears the cache.
+- If Tenable fails (bad keys, 429, timeout), the error is shown. An empty or partial fleet is never cached.
+
+Earlier versions made two Workbench API calls per asset. pyTenable has deprecated its Workbench module, and the
+endpoints cap results at 5,000 assets. The export avoids both.
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `TIO_ACCESS_KEY`, `TIO_SECRET_KEY` | none | API keys. When set, they take precedence and the settings page is read-only. |
+| `TIO_KEYS_FILE` | `.tio_keys` | Where keys entered on the settings page are stored (mode 0600). |
+| `ALLOWED_HOSTS` | `localhost,127.0.0.1` | Host names the app answers to. Add yours when serving it under a name. |
+| `PQC_LOOKBACK_DAYS` | `30` | Findings last found within this window. |
+| `PQC_CACHE_TTL` | `600` | Seconds an export is reused. |
+| `PQC_EXPORT_TIMEOUT` | `900` | Seconds an export may wait in Tenable's queue. |
+| `TENABLE_ASSET_URL` | legacy workbench URL | Template for "Open in Tenable", with `{uuid}`. Tenable is retiring the legacy workbench UI, so paste your tenant's Explore URL format here. |
+
+## Security notes
+
+- The dashboard has **no login** and shows your asset inventory. Keep it on localhost: `uvicorn` binds 127.0.0.1 by
+  default, and the Docker example publishes on 127.0.0.1. If you expose it, put it behind an authenticating reverse
+  proxy and set `ALLOWED_HOSTS`.
+- Host-header checking blocks DNS-rebinding reads from web pages in your browser. `POST /api/auth` and
+  `POST /api/refresh` require `application/json`, which blocks simple cross-site form posts.
+- API keys are never returned to the browser. The status page shows only the last four characters. A Tenable user
+  that can run vulnerability exports is enough.
 
 ## Endpoints
 
 | Method | Path | Description |
-|--------|------|-------------|
-| GET | `/` | Fleet overview (Page 1) |
-| GET | `/asset?uuid=<uuid>` | Asset detail (Page 2) |
-| GET | `/setup` | API key setup |
-| GET | `/api/pqc-assets` | JSON: all at-risk assets |
-| GET | `/api/asset/{uuid}` | JSON: full PQC detail for one asset |
-| GET | `/api/status` | JSON: whether keys are configured |
-| POST | `/api/auth` | Set API keys at runtime |
-
-## PQC plugin set
-
-Configured in `main.py` as `PLUGINS` — a single dict grouped by category. Edit it there to add/remove plugin IDs.
-
-## Verdict logic
-
-Each asset is assigned one of four verdicts based solely on which Nessus plugins fired. The two decisive plugins are **277650** (Remote Services *Not* Using Post-Quantum Ciphers) and **277653** (Remote Services *Using* Post-Quantum Ciphers). Plugin **298387** (Shor's Harvest Now Decrypt Later) is treated as an additional not-safe signal equivalent to 277650.
-
-| Verdict | Color | Condition |
 |---|---|---|
-| **Not Quantum-Safe** | Red | 277650 or 298387 fired **and** 277653 did not. At least one service confirmed using classical cryptography only. |
-| **Quantum-Safe** | Green | 277653 fired **and** neither 277650 nor 298387 fired. All scanned services offer post-quantum ciphers. |
-| **Review** | Amber | (1) Both a not-safe signal (277650 or 298387) and 277653 fired — partial PQC adoption, some services still classical. OR (2) No core PQC plugins fired, but crypto-adjacent weakness plugins (weak key exchange, legacy TLS, weak certificates) were found — quantum posture unknown until 277650/277653 scan this asset. |
-| **No PQC data** | Grey | No core PQC plugins (277650–277654, 298387) and no crypto-adjacent weakness plugins have fired. Asset appeared in scan results for an unrelated reason. Quantum posture completely unknown. |
+| GET | `/` · `/asset?uuid=` · `/settings` | Pages |
+| GET | `/api/pqc-assets?search=&verdict=&sort=` | Fleet JSON: `assets`, `total`, `summary`, `fetched_at` |
+| GET | `/api/pqc-assets/stream` | Server-sent events: export progress, then one event per asset, then `done` with the summary |
+| GET | `/api/asset/{uuid}` | Asset detail: services, notes, recommendations, plugins, raw output |
+| GET | `/api/context` | Deadlines and ecosystem facts shown on the fleet page |
+| GET | `/api/status` · `/api/server-status` | Configuration and tenant status |
+| POST | `/api/auth` | Save API keys (JSON) |
+| POST | `/api/refresh` | Clear the cached export (JSON) |
 
-### Why "Review" covers two different situations
+Each asset carries `verdict_key` (`not_safe`, `partial`, `pq_kex`, `unscanned`, `no_data`), plus `verdict`,
+`verdict_color`, `services_pq`, `services_total` and `weakness_findings`. The summary keeps the old keys
+`total_at_risk`, `quantum_safe` and `review` for older clients.
 
-The first Review trigger (partial PQC) means the asset has mixed coverage — some services are already hardened, but others are still reachable with classical crypto. The second (no PQC scan yet) means the PQC-specific plugins simply haven't run against this asset yet. In both cases a definitive verdict requires either 277650 or 277653 to fire without the other.
+## PQC context (as of 2026-12-08)
 
-## Caching
+The fleet page shows these deadlines with links. Check the linked source before relying on a date.
 
-Workbench calls are cached in memory for 10 minutes. Cache is cleared when new API keys are set. Restart the server to force a full refresh.
+- **Standards.**
+  - FIPS 203 (ML-KEM), 204 (ML-DSA) and 205 (SLH-DSA) have been final since August 2024.
+  - [NIST IR 8547](https://csrc.nist.gov/pubs/ir/8547/final) was finalised on 2026-10-27. Quantum-vulnerable
+    public-key algorithms are deprecated after 2030 and disallowed after 2035.
+  - FIPS 206 (FN-DSA) and the HQC draft are not published yet.
+- **Protocols.**
+  - [RFC 10024](https://datatracker.ietf.org/doc/rfc10024/) (August 2026) standardises X25519MLKEM768 (0x11EC),
+    SecP256r1MLKEM768 and SecP384r1MLKEM1024 for TLS 1.3.
+  - RFC 10042 covers `mlkem768x25519-sha256` for SSH.
+- **Defaults.**
+  - OpenSSL 3.5+ and OpenSSH 10.0+ use hybrid ML-KEM by default. OpenSSH 10.1+ warns on non-PQ key exchange.
+  - So do Go 1.24+, Chrome 131+, Firefox 132+ and Apple OS 26.
+  - Cloudflare reports [73% of human connections](https://blog.cloudflare.com/project-quantum-leap/) using PQ key
+    agreement (2026-12-03).
+- **US.**
+  - [EO 14412](https://www.govinfo.gov/content/pkg/FR-2026-06-25/pdf/2026-12909.pdf) requires PQC key establishment
+    on high-value and high-impact federal systems by 2030-12-31, and PQC signatures by 2031-12-31.
+  - Agencies must support TLS 1.3 by 2030-01-02.
+  - CNSA 2.0 applies to new National Security System acquisitions from 2027-01-01.
+- **EU and UK.**
+  - EU: national plans by end of 2026, high-risk systems by 2030, the rest by 2035.
+  - UK NCSC: 2028, 2031 and 2035.
+- **Threat.**
+  - Gidney (2025) estimates RSA-2048 needs under 1M noisy qubits.
+  - In December 2026, NSA, CISA and ONCD issued a joint statement on newly disclosed cryptanalytic results. It says
+    these "do not present an immediate and widespread threat".
 
-## Data source
+## Tests
 
-All findings are sourced from Tenable Vulnerability Management via the Workbench API. No data is fabricated. Truncated plugin outputs are flagged with a link to the Tenable console.
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The tests cover verdict logic, the output parsers, the export-to-finding mapping, caching and error handling, and
+the security behaviour (host check, content type, env-key precedence, key file permissions). They use synthetic
+export records, so no Tenable access is needed.

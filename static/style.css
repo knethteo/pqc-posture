@@ -21,6 +21,8 @@
   --amber-bg:    #FFF8E1;
   --grey:        #5A6370;
   --grey-bg:     #ECEDEE;
+  --blue:        #1F5FA8;
+  --blue-bg:     #E8F0FA;
 
   --radius:      6px;
   --shadow:      0 1px 4px rgba(25,33,36,.10);
@@ -129,7 +131,7 @@ strong, b { font-weight: 500; }
 /* ── Summary tiles ───────────────────────────────────────────── */
 .tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 16px;
   margin-bottom: 28px;
 }
@@ -162,6 +164,7 @@ strong, b { font-weight: 500; }
 .tile-value.green { color: var(--green); }
 .tile-value.grey  { color: var(--grey); }
 .tile-value.amber { color: var(--amber); }
+.tile-value.blue  { color: var(--blue); }
 
 /* ── Verdict legend ──────────────────────────────────────────── */
 .legend {
@@ -189,6 +192,7 @@ strong, b { font-weight: 500; }
 .legend-dot.green { background: var(--green); }
 .legend-dot.amber { background: var(--amber); }
 .legend-dot.grey  { background: var(--grey); }
+.legend-dot.blue  { background: var(--blue); }
 
 /* ── Toolbar ─────────────────────────────────────────────────── */
 .toolbar {
@@ -286,6 +290,7 @@ td.muted     { color: var(--text-muted); font-size: 12.5px; }
 .pill.green  { background: var(--green-bg); color: var(--green); }
 .pill.amber  { background: var(--amber-bg); color: var(--amber); }
 .pill.grey   { background: var(--grey-bg);  color: var(--grey); }
+.pill.blue   { background: var(--blue-bg);  color: var(--blue); }
 
 /* ── Cards (asset detail) ────────────────────────────────────── */
 .cards-3 {
@@ -730,3 +735,46 @@ footer a { color: rgba(255,255,255,0.6); text-decoration: underline; }
   thead th:nth-child(4),
   td:nth-child(4) { display: none; }
 }
+
+/* ── Added: filters, context panel, services ─────────────────── */
+.tile.clickable { cursor: pointer; transition: box-shadow .15s, border-color .15s; }
+.tile.clickable:hover { box-shadow: var(--shadow-md); }
+.tile.selected { border-color: var(--pure-black); box-shadow: var(--shadow-md); }
+.tile-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+.toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.toolbar .spacer { flex: 1; }
+.toolbar .status { font-size: 12px; color: var(--text-muted); }
+.btn-secondary { background: var(--surface); border: 1px solid var(--border); color: var(--text); }
+.btn-secondary:hover { border-color: var(--text-muted); }
+.context {
+  display: grid; grid-template-columns: 2fr 1fr; gap: 16px; margin: 24px 0;
+}
+.context-card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 16px 20px; font-size: 13px;
+}
+.context-card h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; text-transform: uppercase;
+  letter-spacing: .06em; color: var(--text-muted); }
+.deadline { display: grid; grid-template-columns: 92px 120px 1fr; gap: 10px; padding: 6px 0;
+  border-top: 1px solid var(--border); align-items: baseline; }
+.deadline:first-of-type { border-top: 0; }
+.deadline .date { font-variant-numeric: tabular-nums; font-weight: 600; }
+.deadline.past .date, .deadline.past { color: var(--text-muted); }
+.deadline .who { color: var(--text-muted); }
+.deadline a, .fact a { color: inherit; }
+.fact { padding: 6px 0; border-top: 1px solid var(--border); line-height: 1.45; }
+.fact:first-of-type { border-top: 0; }
+.context-note { font-size: 11.5px; color: var(--text-muted); margin-top: 8px; }
+.services-cell { font-variant-numeric: tabular-nums; }
+.notes { margin: 0 0 16px; padding: 12px 16px; border-left: 3px solid var(--amber);
+  background: var(--amber-bg); border-radius: 4px; font-size: 13px; line-height: 1.5; }
+.notes ul { margin: 0; padding-left: 18px; }
+.alg { display: inline-block; font-family: monospace; font-size: 12px; padding: 1px 6px; margin: 1px 4px 1px 0;
+  border-radius: 3px; background: var(--grey-bg); }
+.alg.hybrid { background: var(--green-bg); color: var(--green); }
+.alg.pure { background: var(--blue-bg); color: var(--blue); }
+.alg.non_nist, .alg.pre_standard { background: var(--amber-bg); color: var(--amber); }
+.rec-box li strong { display: block; }
+@media (max-width: 900px) { .context { grid-template-columns: 1fr; } .deadline { grid-template-columns: 84px 1fr; }
+  .deadline .who { display: none; } }
+details > summary { font-size: 12.5px; }
