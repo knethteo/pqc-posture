@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PQC Posture — Scan guide</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-logo">
+    <span class="nav-wordmark">tenable</span>
+    <span class="nav-badge">PQC Posture</span>
+  </div>
+  <div class="nav-links">
+    <a href="/">Fleet</a>
+    <a href="/asset">Asset detail</a>
+    <a href="/settings">Settings</a>
+  </div>
+</nav>
+
+<div class="disclaimer">
+  Personal project — not affiliated with or endorsed by any employer.
+  AI-generated tool: validate all output independently before acting. Use at your own risk.
+</div>
+
+<main class="page">
+  <div class="page-header">
+    <h1>Expand your PQC coverage</h1>
+    <p>
+      PQC Posture lists only assets with findings from the configured cryptography plugins
+      (277650–277654, 298387 and the related crypto-agility checks). Assets that have not been
+      scanned with these checks will not appear in the fleet table, even though they are counted
+      in the estate total. Run a cryptographic inventory scan to bring more of your estate into view.
+    </p>
+  </div>
+
+  <div class="section">
+    <div class="section-header">Recommended template: Cryptographic Inventory</div>
+    <div class="section-body guide-body">
+      <p>
+        Tenable recommends the <strong>Cryptographic Inventory</strong> scan template for this
+        inventory. It runs the PQC checks on their own schedule, keeping the larger plugin output
+        out of your regular vulnerability scans.
+      </p>
+      <ol class="guide-steps">
+        <li>
+          In Tenable Vulnerability Management, go to <strong>Scans → New Scan</strong>
+          (or create a new scan from the Scans page).
+        </li>
+        <li>
+          Select the <strong>Cryptographic Inventory</strong> scan template.
+          If the template is not shown in your tenant, use the
+          <a href="#advanced-scan">Advanced Network Scan alternative</a> below.
+        </li>
+        <li>
+          Add the targets you want to assess — CIDR ranges, hostnames, or tags. Cover services
+          reachable from your scanner that expose TLS/HTTPS or SSH; the checks are remote
+          (network) checks and Nessus Agents do not currently support this PQC inventory.
+        </li>
+        <li>
+          Set a schedule (for example weekly or monthly) so new services and configuration drift
+          are picked up.
+        </li>
+        <li>
+          Launch the scan and let it complete. The inventory uses information plugins including
+          <strong>277652 — Target Cipher Inventory</strong> (JSON TLS/SSH inventory),
+          plus the PQC reporting plugins 277650, 277651, 277653, 277654 and 298387.
+        </li>
+        <li>
+          Return to the <a href="/">PQC Posture fleet dashboard</a>. Results refresh after the
+          10-minute cache expires; restart the server for an immediate refresh. Assets with
+          findings will appear in the fleet table and the estate coverage figure will update.
+        </li>
+      </ol>
+      <div class="guide-callout">
+        <strong>Note:</strong> the Cryptographic Inventory template produces more plugin output
+        per target than a normal scan. Running it separately avoids increasing the size of your
+        routine scan results and database.
+      </div>
+    </div>
+  </div>
+
+  <div class="section" id="advanced-scan">
+    <div class="section-header">Alternative: enable inventory in an Advanced Network Scan</div>
+    <div class="section-body guide-body">
+      <p>
+        The PQC reporting plugins 277650 (Remote Services Not Using Post-Quantum Ciphers) and
+        277653 (Remote Services Using Post-Quantum Ciphers) run by default in existing scans.
+        The full JSON inventory, plugin 277652, is off by default because of its output size.
+      </p>
+      <ol class="guide-steps">
+        <li>
+          Edit or create an <strong>Advanced Network Scan</strong>.
+        </li>
+        <li>
+          Open the scan's <strong>Assessment</strong> settings and enable
+          <strong>Collect cryptographic inventory</strong>.
+        </li>
+        <li>
+          Save and launch the scan. If you do not need the inventory on every regular scan
+          cadence, prefer the Cryptographic Inventory template instead to limit output and
+          database growth.
+        </li>
+      </ol>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">What you will see in PQC Posture</div>
+    <div class="section-body guide-body">
+      <ul class="guide-list">
+        <li>
+          <strong>Fleet verdicts:</strong> assets with 277650 or 298387 (and not 277653) are
+          <em>Not Quantum-Safe</em>; assets with 277653 only are <em>Quantum-Safe</em>; mixed or
+          weakness-only results are <em>Review</em>.
+        </li>
+        <li>
+          <strong>Algorithm inventory:</strong> when plugin 277652 reports data for an asset,
+          open the asset detail page to see the normalized TLS/SSH algorithm table and download
+          its inventory CSV. The fleet-wide inventory CSV includes all assets whose findings
+          include plugin 277652.
+        </li>
+        <li>
+          <strong>Coverage:</strong> estate coverage is the share of your Tenable estate that has
+          findings from the configured crypto plugins. It is a findings-coverage indicator, not a
+          guarantee that every asset was scanned.
+        </li>
+        <li>
+          <strong>Empty results:</strong> if an asset was not scanned with these plugins, it will
+          not appear in the fleet table even though it is included in the estate total. Check the
+          scan coverage and plugin configuration above before concluding an asset is quantum-safe.
+        </li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="section">
+    <div class="section-header">Tenable references</div>
+    <div class="section-body guide-body">
+      <ul class="guide-list guide-links">
+        <li>
+          <a href="https://docs.tenable.com/vulnerability-management/Content/Scans/AssessmentSettings.htm"
+             target="_blank" rel="noopener">
+            Tenable Vulnerability Management — Assessment settings (Collect cryptographic inventory)
+          </a>
+        </li>
+        <li>
+          <a href="https://www.tenable.com/blog/assess-your-post-quantum-readiness-with-tenable-one"
+             target="_blank" rel="noopener">
+            Tenable blog — Assess your post-quantum readiness with Tenable One
+          </a>
+        </li>
+        <li>
+          <a href="https://connect.tenable.com/discussions/tenable-research-release-highlights/tenable-post-quantum-cryptography-inventory-support/111221"
+             target="_blank" rel="noopener">
+            Tenable community — Post-Quantum Cryptography Inventory Support
+          </a>
+        </li>
+      </ul>
+      <p class="guide-back"><a href="/">← Back to fleet dashboard</a></p>
+    </div>
+  </div>
+</main>
+
+<footer>
+  PQC Posture — local dashboard. Scan template and setting names follow Tenable Vulnerability Management documentation.
+</footer>
+
+</body>
+</html>

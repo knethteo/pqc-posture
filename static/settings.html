@@ -30,13 +30,17 @@
     <h1>Settings</h1>
   </div>
 
-  <div class="settings-tabs">
-    <button class="tab-btn active" data-tab="setup">Setup</button>
-    <button class="tab-btn" data-tab="status">Status</button>
+  <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+    <button class="tab-btn active" id="tab-btn-setup" data-tab="setup"
+            role="tab" aria-selected="true" aria-controls="tab-setup">Setup</button>
+    <button class="tab-btn" id="tab-btn-status" data-tab="status"
+            role="tab" aria-selected="false" aria-controls="tab-status">Status</button>
+    <button class="tab-btn" id="tab-btn-plugins" data-tab="plugins"
+            role="tab" aria-selected="false" aria-controls="tab-plugins">Plugins</button>
   </div>
 
   <!-- Setup tab -->
-  <div class="tab-panel active" id="tab-setup">
+  <div class="tab-panel active" id="tab-setup" role="tabpanel" aria-labelledby="tab-btn-setup">
     <div class="setup-card" style="margin:0">
       <h1>Connect to Tenable</h1>
       <p>
@@ -66,10 +70,19 @@
   </div>
 
   <!-- Status tab -->
-  <div class="tab-panel" id="tab-status">
+  <div class="tab-panel" id="tab-status" role="tabpanel" aria-labelledby="tab-btn-status">
     <div id="status-content">
       <div style="color:var(--text-muted);font-size:14px">
         <span class="spinner"></span> Loading connection status…
+      </div>
+    </div>
+  </div>
+
+  <!-- Plugins tab -->
+  <div class="tab-panel" id="tab-plugins" role="tabpanel" aria-labelledby="tab-btn-plugins">
+    <div id="plugins-content">
+      <div style="color:var(--text-muted);font-size:14px">
+        <span class="spinner"></span> Loading plugin registry…
       </div>
     </div>
   </div>
@@ -84,10 +97,15 @@
 <script>
 // ── Tab switching ─────────────────────────────────────────────────────────────
 function activateTab(name) {
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab-btn").forEach(b => {
+    const active = b.dataset.tab === name;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
   history.replaceState(null, "", `/settings?tab=${name}`);
   if (name === "status") loadStatus();
+  if (name === "plugins") loadPlugins();
 }
 
 document.querySelectorAll(".tab-btn").forEach(b => {
@@ -115,16 +133,16 @@ document.getElementById("setup-form").addEventListener("submit", async e => {
     });
 
     if (res.ok) {
-      msg.innerHTML = `<div class="alert success">Connected. Redirecting…</div>`;
+      msg.innerHTML = `<div class="alert success" role="status">Connected. Redirecting…</div>`;
       setTimeout(() => window.location.href = "/", 800);
     } else {
       const data = await res.json().catch(() => ({}));
-      msg.innerHTML = `<div class="alert error">${esc(data.detail ?? "Unknown error")}</div>`;
+      msg.innerHTML = `<div class="alert error" role="alert">${esc(data.detail ?? "Unknown error")}</div>`;
       btn.disabled = false;
       btn.textContent = "Test & save credentials";
     }
   } catch (err) {
-    msg.innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    msg.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
     btn.disabled = false;
     btn.textContent = "Test & save credentials";
   }
@@ -165,8 +183,200 @@ async function loadStatus() {
         </div>
       </div>`;
   } catch (err) {
-    el.innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    el.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
   }
+}
+
+// ── Plugins panel ─────────────────────────────────────────────────────────────
+let pluginsLoaded = false;
+let pluginsData = null;
+let discoverRunning = false;
+
+async function loadPlugins() {
+  if (pluginsLoaded) return;
+  pluginsLoaded = true;
+  const el = document.getElementById("plugins-content");
+  try {
+    const d = await apiFetch("/api/plugins");
+    if (!d) return;
+    pluginsData = d;
+    renderPlugins();
+  } catch (err) {
+    pluginsLoaded = false;
+    el.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
+  }
+}
+
+function renderPlugins() {
+  const el = document.getElementById("plugins-content");
+  if (!el) return;
+  const d = pluginsData || {};
+  const cats = (d.categories && typeof d.categories === "object") ? d.categories : {};
+  const plugins = Array.isArray(d.plugins) ? d.plugins : [];
+  const keywords = Array.isArray(d.discovery_keywords) ? d.discovery_keywords : [];
+
+  const catEntries = Object.entries(cats);
+  const catRows = catEntries.length
+    ? `<div class="status-rows">${catEntries.map(([key, c]) => {
+        const flags = [];
+        if (c && c.core) flags.push("core");
+        if (c && c.weakness) flags.push("weakness");
+        const label = (c && typeof c.label === "string" && c.label) ? c.label : key;
+        return `
+          <div class="status-row">
+            <div class="status-row-label">${esc(key)}</div>
+            <div class="status-row-val">
+              ${esc(label)}
+              ${flags.length ? `<span class="plugin-flag">${esc(flags.join(", "))}</span>` : ""}
+            </div>
+          </div>`;
+      }).join("")}</div>`
+    : `<div class="empty" style="padding:24px">No categories reported.</div>`;
+
+  const pluginRows = plugins.map(p => {
+    if (!p || typeof p !== "object") return "";
+    const cat = p.category;
+    const catMeta = (cat && cats[cat]) ? cats[cat] : null;
+    const catLabel = (catMeta && typeof catMeta.label === "string" && catMeta.label)
+      ? catMeta.label
+      : (cat ?? "—");
+    return `
+      <tr>
+        <td>${esc(p.id ?? "—")}</td>
+        <td>${esc(p.name ?? "—")}</td>
+        <td>${esc(catLabel)}</td>
+        <td>${esc(p.role ?? "—")}</td>
+      </tr>`;
+  }).join("");
+
+  el.innerHTML = `
+    <div class="status-card plugin-section">
+      <div class="status-card-header">Configured PQC plugin registry</div>
+      <div class="plugin-section-body">
+        <div class="plugin-section-title">Categories</div>
+        ${catRows}
+      </div>
+    </div>
+
+    <div class="status-card plugin-section">
+      <div class="status-card-header">Configured plugins (${esc(plugins.length)})</div>
+      <div class="table-wrap plugin-table-wrap">
+        <table class="plugin-table">
+          <thead>
+            <tr>
+              <th scope="col">Plugin ID</th>
+              <th scope="col">Name</th>
+              <th scope="col">Category</th>
+              <th scope="col">Role</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${pluginRows || `<tr><td colspan="4" class="muted">No plugins in the configured registry.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+      ${keywords.length ? `<div class="plugin-keywords">Discovery keywords: ${esc(keywords.join(", "))}</div>` : ""}
+    </div>
+
+    <div class="status-card plugin-section">
+      <div class="status-card-header">Discover new PQC plugins</div>
+      <div class="plugin-section-body">
+        <p class="plugin-note">
+          Search the Tenable plugin feed for PQC-related plugins that are not yet in the
+          configured registry. Takes a moment.
+        </p>
+        <button id="discover-btn" class="btn btn-primary" type="button">Check for new PQC plugins</button>
+        <div id="discover-result"></div>
+      </div>
+    </div>`;
+
+  const btn = document.getElementById("discover-btn");
+  if (btn) btn.addEventListener("click", runDiscovery);
+}
+
+async function runDiscovery() {
+  if (discoverRunning) return;
+  const btn = document.getElementById("discover-btn");
+  const out = document.getElementById("discover-result");
+  discoverRunning = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+  }
+  if (out) {
+    out.innerHTML = `<div class="plugin-note" style="margin-top:12px"><span class="spinner"></span> Searching plugin feed…</div>`;
+  }
+  try {
+    const d = await apiFetch("/api/plugins/discover?days=30");
+    renderDiscovery(d);
+  } catch (err) {
+    if (out) out.innerHTML = `<div class="alert error" role="alert">${esc(err.message ?? "Plugin discovery failed")}</div>`;
+  } finally {
+    discoverRunning = false;
+    const stillThere = document.getElementById("discover-btn");
+    if (stillThere) {
+      stillThere.disabled = false;
+      stillThere.textContent = "Check for new PQC plugins";
+    }
+  }
+}
+
+function renderDiscovery(d) {
+  const out = document.getElementById("discover-result");
+  if (!out) return;
+  if (!d || typeof d !== "object") {
+    out.innerHTML = `<div class="alert error" role="alert">Unexpected response from plugin discovery.</div>`;
+    return;
+  }
+  const candidates = Array.isArray(d.candidates) ? d.candidates : [];
+  const metaBits = [];
+  if (d.since) metaBits.push(`since ${esc(d.since)}`);
+  if (d.scanned !== undefined && d.scanned !== null) metaBits.push(`${esc(d.scanned)} plugin(s) scanned`);
+  if (d.truncated) metaBits.push("results truncated");
+  const meta = metaBits.length
+    ? `<div class="plugin-note" style="margin-top:10px">${metaBits.join(" · ")}</div>`
+    : "";
+
+  if (candidates.length === 0) {
+    out.innerHTML = `${meta}<div class="plugin-note" style="margin-top:8px">No candidate plugins found.</div>`;
+    return;
+  }
+
+  const rows = candidates.map(c => {
+    if (!c || typeof c !== "object") return "";
+    const kw = Array.isArray(c.matched_keywords)
+      ? c.matched_keywords.join(", ")
+      : (c.matched_keywords ?? "—");
+    return `
+      <tr>
+        <td>${esc(c.id ?? "—")}</td>
+        <td>${esc(c.name ?? "—")}</td>
+        <td>${esc(c.family ?? "—")}</td>
+        <td class="plugin-synopsis">${esc(c.synopsis ?? "—")}</td>
+        <td>${esc(c.publication_date ?? "—")}</td>
+        <td>${esc(c.modification_date ?? "—")}</td>
+        <td>${esc(kw || "—")}</td>
+      </tr>`;
+  }).join("");
+
+  out.innerHTML = `${meta}
+    <div class="table-wrap" style="margin-top:10px">
+      <table class="plugin-table">
+        <thead>
+          <tr>
+            <th scope="col">Plugin ID</th>
+            <th scope="col">Name</th>
+            <th scope="col">Family</th>
+            <th scope="col">Synopsis</th>
+            <th scope="col">Published</th>
+            <th scope="col">Modified</th>
+            <th scope="col">Matched keywords</th>
+          </tr>
+        </thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+    ${d.truncated ? `<div class="plugin-note" style="margin-top:8px">Result set was truncated — narrow the search window if needed.</div>` : ""}`;
 }
 
 // ── Init ──────────────────────────────────────────────────────────────────────

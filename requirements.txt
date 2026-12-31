@@ -1,5 +1,5 @@
-fastapi>=0.115.0
-uvicorn[standard]>=0.30.0
-pytenable>=1.9.0
-python-dotenv>=1.0.0
-pydantic>=2.0.0
+fastapi==0.137.2
+uvicorn[standard]==0.49.0
+pytenable==26.6.1
+python-dotenv==1.2.2
+pydantic==2.13.4

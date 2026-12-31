@@ -1,0 +1,126 @@
+{
+  "discovery_keywords": [
+    "post-quantum",
+    "post quantum",
+    "quantum",
+    "pqc",
+    "quantum-safe",
+    "quantum safe",
+    "shor",
+    "harvest now decrypt later",
+    "cipher inventory",
+    "cryptographic inventory",
+    "ml-kem",
+    "ml-dsa",
+    "slh-dsa",
+    "kyber",
+    "dilithium",
+    "sphincs",
+    "falcon",
+    "crystals",
+    "lattice"
+  ],
+  "categories": {
+    "core_pqc": {
+      "label": "Core PQC signals",
+      "core": true,
+      "weakness": false
+    },
+    "cipher_inventory": {
+      "label": "Cipher / algorithm inventory",
+      "core": false,
+      "weakness": true
+    },
+    "weak_key_exchange": {
+      "label": "Weak key exchange",
+      "core": false,
+      "weakness": true
+    },
+    "ssh_hygiene": {
+      "label": "SSH hygiene",
+      "core": false,
+      "weakness": true
+    },
+    "cert_crypto_agility": {
+      "label": "Certificate crypto-agility",
+      "core": false,
+      "weakness": true
+    },
+    "legacy_protocols": {
+      "label": "Legacy protocols",
+      "core": false,
+      "weakness": true
+    },
+    "windows_ad": {
+      "label": "Windows / Active Directory",
+      "core": false,
+      "weakness": true
+    },
+    "ssl_inventory": {
+      "label": "SSL/TLS inventory",
+      "core": false,
+      "weakness": false
+    },
+    "was_ssl_tls": {
+      "label": "Web App Scanning SSL/TLS",
+      "core": false,
+      "weakness": false
+    }
+  },
+  "plugins": [
+    {"id": 277650, "name": "Remote Services Not Using Post-Quantum Ciphers", "category": "core_pqc", "role": "not_safe"},
+    {"id": 277651, "name": "Post-quantum X509 Signature Algorithms", "category": "core_pqc", "role": "context"},
+    {"id": 277652, "name": "Target Cipher Inventory", "category": "core_pqc", "role": "context"},
+    {"id": 277653, "name": "Remote Services Using Post-Quantum Ciphers", "category": "core_pqc", "role": "safe"},
+    {"id": 277654, "name": "TLS Supported Groups", "category": "core_pqc", "role": "context"},
+    {"id": 298387, "name": "Shor's Harvest Now Decrypt Later", "category": "core_pqc", "role": "not_safe"},
+
+    {"id": 21643, "name": "SSL Cipher Suites Supported", "category": "cipher_inventory", "role": "context"},
+    {"id": 70657, "name": "SSH Algorithms and Languages Supported", "category": "cipher_inventory", "role": "context"},
+    {"id": 156899, "name": "SSL/TLS Recommended Cipher Suites", "category": "cipher_inventory", "role": "context"},
+    {"id": 70544, "name": "SSL Cipher Block Chaining Cipher Suites Supported", "category": "cipher_inventory", "role": "context"},
+    {"id": 42873, "name": "SSL Medium Strength Cipher Suites Supported (SWEET32)", "category": "cipher_inventory", "role": "context"},
+
+    {"id": 83875, "name": "SSH Weak Key Exchange Algorithms Enabled", "category": "weak_key_exchange", "role": "context"},
+    {"id": 53360, "name": "SSL/TLS Diffie-Hellman Modulus ≤ 1024 Bits (Logjam)", "category": "weak_key_exchange", "role": "context"},
+    {"id": 106459, "name": "SSH Weak Algorithms Supported", "category": "weak_key_exchange", "role": "context"},
+    {"id": 81606, "name": "SSL/TLS EXPORT_RSA ≤ 512-bit Cipher Suites (FREAK)", "category": "weak_key_exchange", "role": "context"},
+    {"id": 83738, "name": "SSL/TLS Diffie-Hellman Modulus ≤ 2048 Bits", "category": "weak_key_exchange", "role": "context"},
+
+    {"id": 153953, "name": "SSH Server CBC Mode Ciphers Enabled", "category": "ssh_hygiene", "role": "context"},
+    {"id": 90317, "name": "SSH Weak MAC Algorithms Enabled", "category": "ssh_hygiene", "role": "context"},
+    {"id": 153954, "name": "SSH Server HMAC Weak Algorithms", "category": "ssh_hygiene", "role": "context"},
+    {"id": 187315, "name": "SSH Deprecated Algorithms Supported", "category": "ssh_hygiene", "role": "context"},
+    {"id": 153588, "name": "SSH SHA-1 HMAC Algorithms Enabled", "category": "ssh_hygiene", "role": "context"},
+
+    {"id": 35291, "name": "SSL Certificate Signed Using Weak Hashing Algorithm", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 86067, "name": "SSL Certificate Chain Contains Weak Hash Algorithms", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 60108, "name": "SSL Certificate Chain Contains RSA Keys < 2048 bits", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 103864, "name": "SSL Certificate with Wrong Hostname", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 45411, "name": "SSL Certificate with Wrong Hostname", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 51192, "name": "SSL Certificate Cannot Be Trusted", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 15901, "name": "SSL Certificate Expiry", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 42981, "name": "SSL Certificate Expiry - Future Expiry", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 83298, "name": "SSL Certificate Chain Contains Certificates Expiring Soon", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 45410, "name": "SSL Certificate 'commonName' Mismatch", "category": "cert_crypto_agility", "role": "context"},
+    {"id": 159544, "name": "SSL Certificate with no Common Name", "category": "cert_crypto_agility", "role": "context"},
+
+    {"id": 20007, "name": "SSL Version 2 and 3 Protocol Detection", "category": "legacy_protocols", "role": "context"},
+    {"id": 104743, "name": "TLS Version 1.0 Protocol Detection", "category": "legacy_protocols", "role": "context"},
+    {"id": 157288, "name": "TLS Version 1.1 Protocol Deprecated", "category": "legacy_protocols", "role": "context"},
+    {"id": 121010, "name": "TLS Version 1.1 Protocol Detection", "category": "legacy_protocols", "role": "context"},
+
+    {"id": 150481, "name": "Kerberos Weak Encryption Type", "category": "windows_ad", "role": "context"},
+
+    {"id": 10863, "name": "SSL Certificate Information", "category": "ssl_inventory", "role": "context"},
+    {"id": 57041, "name": "SSL Perfect Forward Secrecy Cipher Suites Supported", "category": "ssl_inventory", "role": "context"},
+    {"id": 136318, "name": "TLS Version 1.2 Protocol Detection", "category": "ssl_inventory", "role": "context"},
+    {"id": 138330, "name": "TLS Version 1.3 Protocol Detection", "category": "ssl_inventory", "role": "context"},
+
+    {"id": 112530, "name": "SSL/TLS Versions Supported", "category": "was_ssl_tls", "role": "context"},
+    {"id": 112598, "name": "SSL/TLS Server Cipher Suite Preference", "category": "was_ssl_tls", "role": "context"},
+    {"id": 115491, "name": "SSL/TLS Cipher Suites Supported", "category": "was_ssl_tls", "role": "context"},
+    {"id": 112491, "name": "SSL/TLS Certificate Information", "category": "was_ssl_tls", "role": "context"},
+    {"id": 113045, "name": "SSL/TLS Certificate Contains Wildcard Entries", "category": "was_ssl_tls", "role": "context"}
+  ]
+}
