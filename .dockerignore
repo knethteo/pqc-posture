@@ -1,0 +1,36 @@
+# Secrets — never send to the Docker daemon or bake into the image.
+# API keys are supplied at runtime via --env-file / -e or the Settings page.
+.env
+.env.*
+.tio_keys
+
+# Virtual environments and Python caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# VCS and editor / tooling metadata
+.git/
+.gitignore
+.claude/
+.DS_Store
+
+# Docs, tests and local artifacts not needed at runtime
+docs/
+.ignoredArtifacts/
+tests/
+test_*.py
+*_test.py
+*.log
+*.tmp
+*.bak
+*.swp

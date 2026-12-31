@@ -10,6 +10,7 @@ venv/
 dist/
 build/
 .claude/*
+.claude/plans/
 !.claude/skills/
 .claude/skills/tenable-branding-standalone/
 .ignoredArtifacts/

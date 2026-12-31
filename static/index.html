@@ -49,6 +49,11 @@
       <div class="tile-label">Total assets</div>
       <div class="tile-value" id="tile-total">—</div>
     </div>
+    <div class="tile">
+      <div class="tile-label">Estate coverage</div>
+      <div class="tile-value" id="tile-coverage">—</div>
+      <div class="tile-sub" id="tile-coverage-sub"></div>
+    </div>
   </div>
 
   <!-- Verdict legend -->
@@ -68,7 +73,16 @@
       placeholder="Search by name, IP or OS…"
       autocomplete="off"
     />
+    <div class="toolbar-actions">
+      <a id="dl-fleet-csv" class="btn-download" href="/api/pqc-assets.csv"
+         title="Download the fleet table as CSV (same columns as the table below; respects the current search filter).">Download fleet CSV</a>
+      <a id="dl-inventory-csv" class="btn-download" href="/api/inventory.csv"
+         title="Download the cipher / algorithm inventory parsed from plugin 277652 for every asset (respects the current search filter).">Download inventory CSV</a>
+    </div>
   </div>
+
+  <!-- Partial-data / error banner (hidden unless errors occurred) -->
+  <div id="data-warning" class="data-warning" role="alert" hidden></div>
 
   <!-- Table -->
   <div class="table-wrap">
@@ -79,7 +93,7 @@
           <th data-col="ipv4">IP address <span class="sort-icon"></span></th>
           <th data-col="os">OS <span class="sort-icon"></span></th>
           <th data-col="verdict">Verdict <span class="sort-icon"></span></th>
-          <th data-col="pqc_findings"># PQC findings <span class="sort-icon"></span></th>
+          <th data-col="pqc_findings"># PQC plugin hits <span class="sort-icon"></span></th>
           <th data-col="last_seen">Last seen <span class="sort-icon"></span></th>
         </tr>
       </thead>
@@ -97,8 +111,9 @@
 
 <footer>
   Data source: <a href="https://cloud.tenable.com" target="_blank" rel="noopener">Tenable Vulnerability Management</a>
-  via Workbench API &mdash; plugins 277650, 277651, 277652, 277653, 277654, 298387 and related crypto-agility checks.
-  Results reflect the last 30 days of scan activity. Cached for 10 min.
+  via Tenable Export API for fleet aggregation and Workbench API for asset detail &mdash;
+  configured plugins: <span id="footer-plugins">configured PQC plugin registry</span>.
+  Open findings from the last scan of each asset. Cached for 10 min.
 </footer>
 
 <script src="/static/app.js"></script>
@@ -109,6 +124,59 @@
   let sortDir    = 1;
   let currentPage = 1;
   let isLoading  = false;
+  let loadError   = null;  // explicit top-level error from the SSE done event
+  let loadPartial = false; // done event reported partial results
+  let lastSummary = null;  // summary object from the SSE done event
+  let coverageError = null; // top-level coverage_error from the SSE done event
+
+  // ── Partial-data / error banner ──────────────────────────────────────────────
+  function clearDataWarning() {
+    const el = document.getElementById("data-warning");
+    el.hidden = true;
+    el.innerHTML = "";
+  }
+
+  function renderDataWarning(partial, errors, error) {
+    const el = document.getElementById("data-warning");
+    const errs = Array.isArray(errors) ? errors : [];
+    if (!partial && !error && errs.length === 0) {
+      clearDataWarning();
+      return;
+    }
+
+    // Total error count: each stage carries its total in `count` (samples may
+    // be capped server-side), so sum the max count seen per stage.
+    const stageCounts = new Map();
+    for (const e of errs) {
+      const stage = e.stage || "other";
+      stageCounts.set(stage, Math.max(stageCounts.get(stage) || 0, e.count || 1));
+    }
+    let total = [...stageCounts.values()].reduce((a, b) => a + b, 0);
+    if (error && total === 0) total = 1;
+
+    const headline = error
+      ? `<strong>Error</strong> — ${esc(error)}`
+      : (total > 0
+          ? `<strong>Partial data</strong> — ${total} error(s) occurred while querying Tenable. Results may be incomplete.`
+          : `<strong>Partial data</strong> — results may be incomplete.`);
+
+    const samples = errs.slice(0, 10).map(e => {
+      const parts = [];
+      if (e.category) parts.push(`category ${e.category}`);
+      if (e.asset) parts.push(`asset ${e.asset}`);
+      const where = parts.length ? ` (${esc(parts.join(", "))})` : "";
+      return `<li><code>${esc(e.stage || "error")}</code>${where}: ${esc(e.message || "Unknown error")}</li>`;
+    }).join("");
+
+    const more = errs.length > 10
+      ? `<div class="data-warning-more">…and ${errs.length - 10} more sample error(s) not shown.</div>`
+      : "";
+
+    el.innerHTML = `
+      <div class="data-warning-head">${headline}</div>
+      ${samples ? `<details><summary>Show details</summary><ul class="data-warning-list">${samples}</ul>${more}</details>` : ""}`;
+    el.hidden = false;
+  }
 
   // ── Filtering + sorting (client-side) ────────────────────────────────────────
   function getFiltered() {
@@ -132,6 +200,42 @@
     document.getElementById("tile-safe").textContent   = allAssets.filter(a => a.verdict_color === "green").length;
     document.getElementById("tile-review").textContent = allAssets.filter(a => a.verdict_color === "amber").length;
     document.getElementById("tile-total").textContent  = allAssets.length + (isLoading ? "…" : "");
+    updateCoverageTile();
+  }
+
+  function resetCoverageTile() {
+    lastSummary = null;
+    coverageError = null;
+    updateCoverageTile();
+  }
+
+  function updateCoverageTile() {
+    const val = document.getElementById("tile-coverage");
+    const sub = document.getElementById("tile-coverage-sub");
+    if (!val || !sub) return;
+    const s = lastSummary || {};
+    const pct = s.coverage_pct;
+    val.textContent = (typeof pct === "number" && isFinite(pct)) ? `${pct.toFixed(1)}%` : "—";
+    sub.classList.remove("tile-sub-warn");
+    sub.title = "";
+    if (coverageError) {
+      sub.textContent = "Estate coverage unavailable";
+      sub.title = String(coverageError);
+      sub.classList.add("tile-sub-warn");
+      return;
+    }
+    const estate = s.estate_total;
+    if (typeof estate === "number" && isFinite(estate) && estate > 0) {
+      let withFindings = allAssets.length;
+      if (typeof s.assets_without_findings === "number" && isFinite(s.assets_without_findings)) {
+        withFindings = Math.max(estate - s.assets_without_findings, 0);
+      } else if (typeof s.assets_with_findings === "number" && isFinite(s.assets_with_findings)) {
+        withFindings = s.assets_with_findings;
+      }
+      sub.textContent = `${withFindings} / ${estate} assets with findings`;
+    } else {
+      sub.textContent = "";
+    }
   }
 
   // ── Render table + pagination ─────────────────────────────────────────────────
@@ -156,8 +260,13 @@
       document.getElementById("tbody").innerHTML =
         `<tr class="loading-row"><td colspan="6"><span class="spinner"></span> Fetching assets…</td></tr>`;
     } else if (total === 0) {
+      const emptyMsg = loadError
+        ? `<div class="empty" style="color:var(--red)">${esc(loadError)}</div>`
+        : (loadPartial && allAssets.length === 0
+            ? `<div class="empty" style="color:var(--amber)">No assets were loaded — see the partial-data warning above.</div>`
+            : `<div class="empty">No assets match the current filter.</div>`);
       document.getElementById("tbody").innerHTML =
-        `<tr><td colspan="6"><div class="empty">No assets match the current filter.</div></td></tr>`;
+        `<tr><td colspan="6">${emptyMsg}</td></tr>`;
     } else {
       document.getElementById("tbody").innerHTML = page.map(a => `
         <tr onclick="window.location='/asset?uuid=${esc(a.uuid)}'">
@@ -195,6 +304,10 @@
     isLoading   = true;
     allAssets   = [];
     currentPage = 1;
+    loadError   = null;
+    loadPartial = false;
+    clearDataWarning();
+    resetCoverageTile();
     renderTable();
     updateTiles();
 
@@ -205,6 +318,11 @@
       if (data.done) {
         evtSource.close();
         isLoading = false;
+        loadError = data.error || null;
+        loadPartial = Boolean(data.partial);
+        lastSummary = data.summary || null;
+        coverageError = data.coverage_error || null;
+        renderDataWarning(loadPartial, data.errors || [], data.error || null);
         updateTiles();
         renderTable();
         return;
@@ -217,12 +335,17 @@
     evtSource.onerror = () => {
       evtSource.close();
       isLoading = false;
+      resetCoverageTile();
       if (allAssets.length === 0) {
+        loadError = "Connection error — check configuration.";
         document.getElementById("tbody").innerHTML =
           `<tr><td colspan="6" style="padding:20px;color:var(--red)">Connection error — check configuration.</td></tr>`;
       } else {
+        loadPartial = true;
+        renderDataWarning(true, [], "Connection error — stream interrupted; results may be incomplete.");
         renderTable();
       }
+      updateTiles();
     };
   }
 
@@ -239,14 +362,48 @@
     });
   });
 
+  // ── Download links (reflect current search filter) ───────────────────────────
+  function updateDownloadLinks() {
+    const q = document.getElementById("search").value.trim();
+    const suffix = q ? `?search=${encodeURIComponent(q)}` : "";
+    const fleet = document.getElementById("dl-fleet-csv");
+    const inv   = document.getElementById("dl-inventory-csv");
+    if (fleet) fleet.href = `/api/pqc-assets.csv${suffix}`;
+    if (inv)   inv.href   = `/api/inventory.csv${suffix}`;
+  }
+
   // ── Search ────────────────────────────────────────────────────────────────────
   let searchTimer;
   document.getElementById("search").addEventListener("input", () => {
+    updateDownloadLinks();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { currentPage = 1; renderTable(); }, 150);
   });
+  updateDownloadLinks();
+
+  // ── Footer: dynamic configured plugin list ────────────────────────────────────
+  function loadFooterPlugins() {
+    const el = document.getElementById("footer-plugins");
+    if (!el) return;
+    fetch("/api/plugins")
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        const plugins = (data && Array.isArray(data.plugins)) ? data.plugins : [];
+        const ids = plugins
+          .map(p => (p && p.id !== undefined && p.id !== null) ? p.id : null)
+          .filter(id => id !== null);
+        if (ids.length === 0) return; // keep fallback wording
+        const sorted = [...ids].sort((a, b) => {
+          const na = Number(a), nb = Number(b);
+          return (!isNaN(na) && !isNaN(nb)) ? na - nb : String(a).localeCompare(String(b));
+        });
+        el.textContent = sorted.join(", ");
+      })
+      .catch(() => { /* keep fallback wording */ });
+  }
 
   // ── Init ──────────────────────────────────────────────────────────────────────
+  loadFooterPlugins();
   checkConfigured().then(() => load());
 </script>
 </body>

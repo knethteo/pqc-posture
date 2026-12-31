@@ -1,15 +1,38 @@
 import os
 import re
+import csv
+import io
 import time
 import json
+import threading
 import warnings
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Optional, Dict, Any, Set, List
+from concurrent.futures import ThreadPoolExecutor
+from typing import Optional, Dict, Any, Set, List, Tuple
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
+
+from pqc_parsers import parse_298387, parse_277652
+
+from plugins_registry import (
+    PLUGINS,
+    CATEGORY_LABELS,
+    ALL_PLUGIN_IDS,
+    PLUGIN_NAMES,
+    PLUGIN_CATEGORY,
+    PLUGIN_ROLES,
+    PQC_NOT_SAFE,
+    PQC_SAFE,
+    PQC_CORE,
+    NEUTRAL_CATS,
+    WEAKNESS_CATS,
+    DISCOVERY_KEYWORDS,
+    registry_payload,
+    matches_pqc_keyword,
+    discover_candidates,
+)
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 load_dotenv()
@@ -17,88 +40,8 @@ load_dotenv()
 app = FastAPI(title="PQC Posture")
 
 # ─── Plugin Configuration ────────────────────────────────────────────────────
-# Edit this dict to add / remove plugin IDs from the PQC signal set.
-PLUGINS: Dict[str, Dict[int, str]] = {
-    "core_pqc": {
-        277650: "Remote Services Not Using Post-Quantum Ciphers",
-        277651: "Post-quantum X509 Signature Algorithms",
-        277652: "Target Cipher Inventory",
-        277653: "Remote Services Using Post-Quantum Ciphers",
-        277654: "TLS Supported Groups",
-        298387: "Shor's Harvest Now Decrypt Later",
-    },
-    "cipher_inventory": {
-        21643:  "SSL Cipher Suites Supported",
-        70657:  "SSH Algorithms and Languages Supported",
-        156899: "SSL/TLS Recommended Cipher Suites",
-        70544:  "SSL Cipher Block Chaining Cipher Suites Supported",
-        42873:  "SSL Medium Strength Cipher Suites Supported (SWEET32)",
-    },
-    "weak_key_exchange": {
-        83875:  "SSH Weak Key Exchange Algorithms Enabled",
-        53360:  "SSL/TLS Diffie-Hellman Modulus ≤ 1024 Bits (Logjam)",
-        106459: "SSH Weak Algorithms Supported",
-        81606:  "SSL/TLS EXPORT_RSA ≤ 512-bit Cipher Suites (FREAK)",
-        83738:  "SSL/TLS Diffie-Hellman Modulus ≤ 2048 Bits",
-    },
-    "ssh_hygiene": {
-        153953: "SSH Server CBC Mode Ciphers Enabled",
-        90317:  "SSH Weak MAC Algorithms Enabled",
-        153954: "SSH Server HMAC Weak Algorithms",
-        187315: "SSH Deprecated Algorithms Supported",
-        153588: "SSH SHA-1 HMAC Algorithms Enabled",
-    },
-    "cert_crypto_agility": {
-        35291:  "SSL Certificate Signed Using Weak Hashing Algorithm",
-        86067:  "SSL Certificate Chain Contains Weak Hash Algorithms",
-        60108:  "SSL Certificate Chain Contains RSA Keys < 2048 bits",
-        103864: "SSL Certificate with Wrong Hostname",
-        45411:  "SSL Certificate with Wrong Hostname",
-        51192:  "SSL Certificate Cannot Be Trusted",
-        15901:  "SSL Certificate Expiry",
-        42981:  "SSL Certificate Expiry - Future Expiry",
-        83298:  "SSL Certificate Chain Contains Certificates Expiring Soon",
-        45410:  "SSL Certificate 'commonName' Mismatch",
-        159544: "SSL Certificate with no Common Name",
-    },
-    "legacy_protocols": {
-        20007:  "SSL Version 2 and 3 Protocol Detection",
-        104743: "TLS Version 1.0 Protocol Detection",
-        157288: "TLS Version 1.1 Protocol Deprecated",
-        121010: "TLS Version 1.1 Protocol Detection",
-    },
-    "windows_ad": {
-        150481: "Kerberos Weak Encryption Type",
-    },
-    "ssl_inventory": {
-        10863:  "SSL Certificate Information",
-        57041:  "SSL Perfect Forward Secrecy Cipher Suites Supported",
-        136318: "TLS Version 1.2 Protocol Detection",
-        138330: "TLS Version 1.3 Protocol Detection",
-    },
-    "was_ssl_tls": {
-        112530: "SSL/TLS Versions Supported",
-        112598: "SSL/TLS Server Cipher Suite Preference",
-        115491: "SSL/TLS Cipher Suites Supported",
-        112491: "SSL/TLS Certificate Information",
-        113045: "SSL/TLS Certificate Contains Wildcard Entries",
-    },
-}
-
-ALL_PLUGIN_IDS: Set[int] = {pid for group in PLUGINS.values() for pid in group}
-PLUGIN_NAMES: Dict[int, str] = {pid: name for group in PLUGINS.values() for pid, name in group.items()}
-PLUGIN_CATEGORY: Dict[int, str] = {
-    pid: cat for cat, group in PLUGINS.items() for pid in group
-}
-
-PQC_NOT_SAFE: Set[int] = {277650, 298387}
-PQC_SAFE: Set[int] = {277653}
-PQC_CORE: Set[int] = set(PLUGINS["core_pqc"].keys())
-
-# Categories whose plugins are informational/positive — they do NOT indicate
-# crypto weakness and must not trigger a "Review" verdict on their own.
-NEUTRAL_CATS: Set[str] = {"was_ssl_tls", "ssl_inventory"}
-WEAKNESS_CATS: Set[str] = set(PLUGINS.keys()) - {"core_pqc"} - NEUTRAL_CATS
+# Plugin/category definitions live in pqc_plugins.json at the repo root and are
+# loaded by plugins_registry.py. Edit that file to add / remove plugin IDs.
 
 SEVERITY_NAMES = {0: "Info", 1: "Low", 2: "Medium", 3: "High", 4: "Critical"}
 
@@ -115,81 +58,59 @@ PORT_SERVICES: Dict[int, str] = {
 def _parse_shors_output(raw_text: str) -> List[dict]:
     """Parse plugin 298387 output into [{service, port, tls_version, display, ciphers}].
 
-    Handles the real Tenable output format:
-      The TLS service on port 443/TLSv1.2 offers these ciphers vulnerable to Shor's:
-              TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
-    Also handles older compact format:
-      Port 443/tcp :
-        TLSv1.2
-        TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA
+    The implementation lives in pqc_parsers.py; this wrapper keeps the historic
+    module-level name used by callers and tests.
     """
-    services: List[dict] = []
-    current: Optional[dict] = None
+    return parse_298387(raw_text)
 
-    for line in raw_text.splitlines():
-        stripped = line.strip()
-        if not stripped:
-            continue
 
-        # Real format: "The TLS service on port 443/TLSv1.2 offers these ciphers..."
-        real_match = re.match(
-            r"the tls service on port (\d+)/(TLSv?[\d.]+)",
-            stripped, re.IGNORECASE
+def _fetch_plugin_output(
+    tio, uuid: str, plugin_id: int
+) -> Tuple[str, bool, Optional[str]]:
+    """Fetch a plugin's output text for an asset.
+
+    Returns (raw_text, truncated, error). The workbench helper is tried first;
+    on failure we fall back to the raw outputs API. `error` is None when either
+    path succeeded, otherwise it describes both failures.
+    """
+    raw_parts: List[str] = []
+    truncated = False
+
+    try:
+        outputs = list(tio.workbenches.asset_vuln_output(uuid, plugin_id))
+        for record in outputs:
+            raw = record.get("plugin_output") or ""
+            if not isinstance(raw, str):
+                raw = str(raw)
+            raw_parts.append(raw)
+            if "truncated" in raw.lower():
+                truncated = True
+        return "\n".join(raw_parts).strip(), truncated, None
+    except Exception as primary_err:
+        primary_error = str(primary_err)
+
+    try:
+        api = getattr(tio, "_api", None)
+        if api is None:
+            raise RuntimeError("no raw API client available")
+        resp = api.get(
+            f"workbenches/assets/{uuid}/vulnerabilities/{plugin_id}/outputs"
+        ).json()
+        for rec in resp.get("outputs", []):
+            raw = rec.get("plugin_output") or ""
+            if not isinstance(raw, str):
+                raw = str(raw)
+            raw_parts.append(raw)
+            if "truncated" in raw.lower():
+                truncated = True
+        return "\n".join(raw_parts).strip(), truncated, None
+    except Exception as fallback_err:
+        return (
+            "",
+            truncated,
+            f"{primary_error}; raw API fallback failed: {fallback_err}",
         )
-        if real_match:
-            port_num = int(real_match.group(1))
-            tls_ver  = real_match.group(2)
-            service_name = PORT_SERVICES.get(port_num, f"Port {port_num}")
-            current = {
-                "service": service_name,
-                "port": port_num,
-                "tls_version": tls_ver,
-                "display": f"{service_name} — port {port_num} / {tls_ver}",
-                "ciphers": [],
-            }
-            services.append(current)
-            continue
 
-        # Compact format: "Port 443/tcp :" or "443/tcp :"
-        port_match = re.match(r"(?:Port\s+)?(\d+)/(tcp|udp)", stripped, re.IGNORECASE)
-        if port_match:
-            port_num = int(port_match.group(1))
-            service_name = PORT_SERVICES.get(port_num, f"Port {port_num}")
-            tls_inline = re.search(r"TLSv?\s*([\d.]+)", stripped, re.IGNORECASE)
-            tls_ver = f"TLSv{tls_inline.group(1)}" if tls_inline else None
-            current = {
-                "service": service_name,
-                "port": port_num,
-                "tls_version": tls_ver,
-                "display": f"{service_name} — port {port_num}" + (f" / {tls_ver}" if tls_ver else ""),
-                "ciphers": [],
-            }
-            services.append(current)
-            continue
-
-        # Standalone TLS version line (compact format follow-up)
-        tls_match = re.match(r"TLSv?\s*([\d.]+)", stripped, re.IGNORECASE)
-        if tls_match and current is not None and not current["tls_version"]:
-            current["tls_version"] = f"TLSv{tls_match.group(1)}"
-            current["display"] = current["display"].rstrip() + f" / TLSv{tls_match.group(1)}"
-            continue
-
-        # Cipher name: TLS_* or SSL_*
-        cipher_match = re.match(r"((?:TLS|SSL)_[A-Z0-9_]+)", stripped)
-        if cipher_match:
-            cipher = cipher_match.group(1)
-            if current is None:
-                current = {
-                    "service": "Unknown service",
-                    "port": None,
-                    "tls_version": None,
-                    "display": "Unknown service",
-                    "ciphers": [],
-                }
-                services.append(current)
-            current["ciphers"].append(cipher)
-
-    return services
 
 # ─── Key Management ──────────────────────────────────────────────────────────
 _runtime_keys: Dict[str, str] = {}
@@ -226,20 +147,97 @@ _load_stored_keys()
 
 # ─── Cache ───────────────────────────────────────────────────────────────────
 _cache: Dict[str, Any] = {}
+_cache_lock = threading.Lock()
 CACHE_TTL = 600  # 10 minutes
+ESTATE_TTL = 3600  # 1 hour
+ESTATE_ERROR_TTL = 600  # 10 minutes
+_fleet_lock = threading.Lock()
+_estate_lock = threading.Lock()
 
 
-def _cache_get(key: str):
-    if key in _cache:
-        data, ts = _cache[key]
-        if time.time() - ts < CACHE_TTL:
+def _cache_get(key: str, ttl: Optional[int] = None):
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return None
+        data, ts, stored_ttl = entry
+        effective_ttl = ttl if ttl is not None else stored_ttl
+        if time.time() - ts < effective_ttl:
             return data
-        del _cache[key]
-    return None
+        _cache.pop(key, None)
+        return None
 
 
-def _cache_set(key: str, data: Any) -> None:
-    _cache[key] = (data, time.time())
+def _cache_set(key: str, data: Any, ttl: int = CACHE_TTL) -> None:
+    with _cache_lock:
+        _cache[key] = (data, time.time(), ttl)
+
+
+# ─── Error collection for fleet queries ──────────────────────────────────────
+# Error contract (shared by /api/pqc-assets and /api/pqc-assets/stream):
+#   Each error entry is a JSON-friendly dict:
+#     {"stage": "export"|"fleet",
+#      "category": <str or None>, "asset": <uuid str or None>,
+#      "message": "<exception text>", "count": <int total for this stage>}
+#   A stage's "count" is the TOTAL number of errors recorded for that stage
+#   across all assets/categories (not the number of samples returned).
+#   To keep responses small on large fleets (e.g. 5,000 assets failing), at
+#   most MAX_ERROR_SAMPLES_PER_STAGE sample entries are returned per stage;
+#   "count" lets the UI report the true total when samples are truncated.
+MAX_ERROR_SAMPLES_PER_STAGE = 20
+MAX_ERROR_MESSAGE_LEN = 500
+
+
+class _ErrorCollector:
+    """Thread-safe per-stage error collector with sample capping."""
+
+    def __init__(self) -> None:
+        import threading
+        self._lock = threading.Lock()
+        self._samples: Dict[str, List[dict]] = {}  # stage -> sample entries
+        self._counts: Dict[str, int] = {}          # stage -> total errors
+
+    def record(
+        self,
+        stage: str,
+        message: Any,
+        category: Optional[str] = None,
+        asset: Optional[str] = None,
+    ) -> None:
+        msg = str(message)
+        if len(msg) > MAX_ERROR_MESSAGE_LEN:
+            msg = msg[:MAX_ERROR_MESSAGE_LEN] + "… (truncated)"
+        with self._lock:
+            self._counts[stage] = self._counts.get(stage, 0) + 1
+            samples = self._samples.setdefault(stage, [])
+            if len(samples) < MAX_ERROR_SAMPLES_PER_STAGE:
+                samples.append(
+                    {
+                        "stage": stage,
+                        "category": category,
+                        "asset": asset,
+                        "message": msg,
+                    }
+                )
+
+    def has_errors(self) -> bool:
+        with self._lock:
+            return bool(self._counts)
+
+    def total_count(self) -> int:
+        with self._lock:
+            return sum(self._counts.values())
+
+    def to_list(self) -> List[dict]:
+        with self._lock:
+            out: List[dict] = []
+            for stage, samples in self._samples.items():
+                total = self._counts.get(stage, len(samples))
+                for entry in samples:
+                    e = dict(entry)
+                    e["count"] = total
+                    out.append(e)
+            return out
 
 
 # ─── Verdict Logic ───────────────────────────────────────────────────────────
@@ -261,20 +259,370 @@ def compute_verdict(plugin_ids_present: Set[int], has_non_pqc_findings: bool = F
 
 
 # ─── Asset field helpers ──────────────────────────────────────────────────────
-# Both workbenches.assets() and asset_info() use these field names:
-#   id, fqdn (list), hostname (list), netbios_name (list),
-#   ipv4 (list), operating_system (list), last_seen
+# Workbench asset_info() fields are lists; Export API records may deliver the
+# same values as strings or lists.
+
+def _as_list(value) -> List[Any]:
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return list(value)
+    return [value]
+
+
+def _first_nonempty(value):
+    for v in _as_list(value):
+        if v is None:
+            continue
+        if isinstance(v, str):
+            if v.strip():
+                return v
+            continue
+        return v
+    return None
+
 
 def _asset_name(asset: dict) -> str:
     for field in ("fqdn", "hostname", "netbios_name", "ipv4"):
-        vals = asset.get(field) or []
-        if vals:
-            return vals[0]
-    return asset.get("id", "Unknown")
+        val = _first_nonempty(asset.get(field))
+        if val is not None:
+            return str(val)
+    return str(asset.get("id", "Unknown"))
 
 
 def _first(lst, default=None):
     return lst[0] if lst else default
+
+
+# ─── Fleet loading via Tenable Export API ────────────────────────────────────
+def _coerce_int(value) -> Optional[int]:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_plugin_id(rec: dict) -> Optional[int]:
+    plugin = rec.get("plugin")
+    pid = plugin.get("id") if isinstance(plugin, dict) else None
+    if pid is None:
+        pid = rec.get("plugin_id")
+    return _coerce_int(pid)
+
+
+def _record_last_seen(asset: dict, rec: dict):
+    val = _first_nonempty(asset.get("last_seen"))
+    if val is not None:
+        return val
+    for key in ("last_seen", "last_found"):
+        val = _first_nonempty(rec.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def _load_fleet_rows(tio, errors: "_ErrorCollector") -> List[dict]:
+    """Build fleet rows from the Tenable vulns export API.
+
+    One export job replaces the old per-category workbench queries (which were
+    capped at 5,000 assets) and the per-asset enrichment calls.
+    """
+    store: Dict[str, dict] = {}
+
+    try:
+        records = tio.exports.vulns(
+            plugin_id=sorted(ALL_PLUGIN_IDS),
+            state=["OPEN", "REOPENED"],
+            timeout=120,
+        )
+        for rec in records:
+            rec_uid = None
+            try:
+                if not isinstance(rec, dict):
+                    errors.record("export", "export record is not an object")
+                    continue
+                pid = _record_plugin_id(rec)
+                if pid is None:
+                    errors.record("export", "export record missing plugin id")
+                    continue
+                if pid not in ALL_PLUGIN_IDS:
+                    continue
+                asset = rec.get("asset")
+                if not isinstance(asset, dict):
+                    errors.record("export", "export record missing asset object")
+                    continue
+                uid = _first_nonempty(asset.get("uuid")) or _first_nonempty(
+                    asset.get("id")
+                )
+                if uid is None:
+                    errors.record("export", "export record missing asset id")
+                    continue
+                uid = str(uid)
+                rec_uid = uid
+
+                entry = store.get(uid)
+                if entry is None:
+                    entry = {
+                        "fqdn": None,
+                        "hostname": None,
+                        "netbios_name": None,
+                        "ipv4": None,
+                        "os": None,
+                        "last_seen": None,
+                        "categories": set(),
+                        "plugin_ids": set(),
+                    }
+                    store[uid] = entry
+
+                for field, key in (
+                    ("fqdn", "fqdn"),
+                    ("hostname", "hostname"),
+                    ("netbios_name", "netbios_name"),
+                    ("ipv4", "ipv4"),
+                    ("operating_system", "os"),
+                ):
+                    if entry[key] is None:
+                        val = _first_nonempty(asset.get(field))
+                        if val is not None:
+                            entry[key] = val
+                if entry["last_seen"] is None:
+                    val = _record_last_seen(asset, rec)
+                    if val is not None:
+                        entry["last_seen"] = val
+
+                category = PLUGIN_CATEGORY.get(pid)
+                if category:
+                    entry["categories"].add(category)
+                entry["plugin_ids"].add(pid)
+            except Exception as e:
+                # Record malformed records rather than silently dropping them;
+                # partial results are not cached (see _ErrorCollector).
+                errors.record("export", e, asset=rec_uid)
+                continue
+    except Exception as e:
+        errors.record("export", e)
+
+    rows: List[dict] = []
+    for uid, data in store.items():
+        name = (
+            data["fqdn"]
+            or data["hostname"]
+            or data["netbios_name"]
+            or data["ipv4"]
+            or uid
+        )
+        categories = data["categories"]
+        has_non_pqc = bool(categories & WEAKNESS_CATS)
+        rows.append(
+            {
+                "uuid": uid,
+                "name": str(name),
+                "ipv4": data["ipv4"],
+                "os": data["os"],
+                "last_seen": data["last_seen"],
+                # Distinct configured plugin IDs present on the asset
+                # (not the number of plugin categories that fired).
+                "pqc_findings": len(data["plugin_ids"]),
+                "plugin_ids": sorted(data["plugin_ids"]),
+                # Pass all configured plugin ids so role-based verdicts work
+                # regardless of which category a not_safe/safe plugin lives in
+                # (compute_verdict intersects with PQC_CORE/PQC_SAFE/etc.).
+                **compute_verdict(
+                    data["plugin_ids"], has_non_pqc_findings=has_non_pqc
+                ),
+            }
+        )
+    return rows
+
+
+def _get_or_build_fleet_rows(
+    tio, errors: "_ErrorCollector"
+) -> Tuple[List[dict], bool]:
+    """Return (rows, partial), using cache plus a single-flight refresh lock."""
+    cached = _cache_get("pqc_assets")
+    if cached is not None:
+        return cached, False
+    with _fleet_lock:
+        cached = _cache_get("pqc_assets")
+        if cached is not None:
+            return cached, False
+        rows = _load_fleet_rows(tio, errors)
+        partial = errors.has_errors()
+        # Partial/errored fleet results are never cached so a retry can recover.
+        if not partial:
+            _cache_set("pqc_assets", rows)
+        return rows, partial
+
+
+def _get_estate_total(tio) -> Tuple[Optional[int], Optional[str]]:
+    """Best-effort count of unique assets in the Tenable estate."""
+    try:
+        seen: Set[str] = set()
+        for rec in tio.exports.assets(timeout=120):
+            if not isinstance(rec, dict):
+                continue
+            aid = _first_nonempty(rec.get("id")) or _first_nonempty(rec.get("uuid"))
+            if aid is None:
+                continue
+            seen.add(str(aid))
+        return len(seen), None
+    except Exception as e:
+        return None, str(e)
+
+
+def _get_estate_total_cached(tio=None) -> dict:
+    cached = _cache_get("estate_total")
+    if cached is not None:
+        return cached
+    with _estate_lock:
+        cached = _cache_get("estate_total")
+        if cached is not None:
+            return cached
+        if tio is None:
+            try:
+                tio = _get_tio()
+            except Exception as e:
+                msg = e.detail if isinstance(e, HTTPException) else str(e)
+                return {"total": None, "error": str(msg)}
+        total, err = _get_estate_total(tio)
+        data = {"total": total, "error": err}
+        _cache_set(
+            "estate_total",
+            data,
+            ttl=ESTATE_TTL if err is None else ESTATE_ERROR_TTL,
+        )
+        return data
+
+
+def _coverage_fields(row_count: int, estate: dict) -> dict:
+    total = estate.get("total")
+    if isinstance(total, int) and total > 0:
+        pct = round(min(100.0, 100.0 * row_count / total), 1)
+    else:
+        pct = None
+    return {
+        "estate_total": total,
+        "coverage_pct": pct,
+        "assets_without_findings": (
+            max(total - row_count, 0) if isinstance(total, int) else None
+        ),
+        "coverage_error": estate.get("error"),
+    }
+
+
+def _summarize_rows(rows: List[dict]) -> dict:
+    return {
+        "total_at_risk": sum(1 for a in rows if a["verdict_color"] == "red"),
+        "quantum_safe": sum(1 for a in rows if a["verdict_color"] == "green"),
+        "review": sum(1 for a in rows if a["verdict_color"] == "amber"),
+        "no_data": sum(1 for a in rows if a["verdict_color"] == "grey"),
+    }
+
+
+def _filter_sort_fleet_rows(
+    rows: List[dict],
+    search: Optional[str],
+    sort: Optional[str],
+) -> List[dict]:
+    """Apply the fleet list search/sort options shared by JSON and CSV routes."""
+    result = list(rows)
+
+    if search:
+        s = search.lower()
+        result = [
+            a for a in result
+            if s in (a.get("name") or "").lower()
+            or s in (a.get("ipv4") or "").lower()
+            or s in (a.get("os") or "").lower()
+        ]
+
+    if sort:
+        reverse = sort.startswith("-")
+        field = sort.lstrip("-")
+        result = sorted(result, key=lambda a: (a.get(field) or ""), reverse=reverse)
+
+    return result
+
+
+# ─── CSV export helpers ──────────────────────────────────────────────────────
+FLEET_CSV_COLUMNS = [
+    "uuid", "name", "ipv4", "os", "verdict", "verdict_color",
+    "pqc_findings", "last_seen",
+]
+INVENTORY_CSV_COLUMNS = [
+    "asset_uuid", "asset_name", "ipv4", "os", "plugin_id", "protocol",
+    "port", "protocol_version", "algorithm_role", "algorithm",
+    "quantum_classification", "source_field", "notes",
+]
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value) -> str:
+    """Stringify a CSV cell and neutralize spreadsheet formula injection."""
+    if value is None:
+        return ""
+    s = str(value)
+    if s and s[0] in _CSV_FORMULA_PREFIXES:
+        return "'" + s
+    return s
+
+
+def _rows_to_csv(fieldnames: List[str], rows: List[dict]) -> str:
+    buf = io.StringIO()
+    writer = csv.DictWriter(
+        buf,
+        fieldnames=fieldnames,
+        extrasaction="ignore",
+        lineterminator="\n",
+    )
+    writer.writeheader()
+    for row in rows:
+        writer.writerow({col: csv_safe(row.get(col)) for col in fieldnames})
+    return buf.getvalue()
+
+
+def _inventory_csv_row(asset: dict, inv: dict) -> dict:
+    """Map one parsed plugin 277652 row to an inventory CSV row."""
+    return {
+        "asset_uuid": asset.get("uuid"),
+        "asset_name": asset.get("name"),
+        "ipv4": asset.get("ipv4"),
+        "os": asset.get("os"),
+        "plugin_id": 277652,
+        "protocol": inv.get("protocol"),
+        "port": inv.get("port"),
+        "protocol_version": inv.get("protocol_version"),
+        "algorithm_role": inv.get("algorithm_role"),
+        "algorithm": inv.get("algorithm"),
+        "quantum_classification": inv.get("quantum_classification"),
+        "source_field": inv.get("source_field"),
+        "notes": inv.get("notes"),
+    }
+
+
+def _inventory_rows_for_asset(
+    tio, uuid: str, asset_name=None, ipv4=None, os=None
+) -> Tuple[List[dict], Optional[str]]:
+    """Fetch and parse plugin 277652 output for one asset for bulk CSV export.
+
+    Returns (rows, error). An asset with no output (empty text) yields
+    ([], None) — treated as "no inventory rows" rather than an error. Fetch
+    failures and unparseable JSON yield ([], error_string).
+    """
+    raw_text, truncated, fetch_err = _fetch_plugin_output(tio, uuid, 277652)
+    if fetch_err is not None:
+        return [], f"Failed to fetch plugin 277652 output: {fetch_err}"
+    if not raw_text.strip():
+        return [], None
+    try:
+        parsed = parse_277652(raw_text)
+    except Exception as e:
+        msg = f"Could not parse plugin 277652 JSON inventory: {e}"
+        if truncated:
+            msg += " (plugin output was truncated, so the inventory may be incomplete)"
+        return [], msg
+    asset = {"uuid": uuid, "name": asset_name, "ipv4": ipv4, "os": os}
+    return [_inventory_csv_row(asset, inv) for inv in (parsed or [])], None
 
 
 # ─── Auth endpoints ──────────────────────────────────────────────────────────
@@ -309,7 +657,8 @@ def set_keys(req: KeysRequest):
     except Exception:
         pass
 
-    _cache.clear()
+    with _cache_lock:
+        _cache.clear()
     return {"ok": True}
 
 
@@ -333,6 +682,29 @@ def get_server_status():
         return {"configured": True, "error": str(e), "access_key_hint": access[:8] + "****"}
 
 
+# ─── Plugin registry & discovery endpoints ───────────────────────────────────
+@app.get("/api/plugins")
+def get_plugins():
+    return registry_payload()
+
+
+@app.get("/api/plugins/discover")
+def discover_plugins(days: int = Query(default=30, ge=1, le=365)):
+    cache_key = f"discover_{days}"
+    cached = _cache_get(cache_key)
+    if cached is not None:
+        return cached
+
+    tio = _get_tio()
+    try:
+        result = discover_candidates(tio, days=days)
+    except Exception as e:
+        raise HTTPException(
+            status_code=502, detail=f"Plugin discovery failed: {e}"
+        )
+    _cache_set(cache_key, result, ttl=ESTATE_TTL)
+    return result
+
 
 @app.get("/api/pqc-assets")
 def get_pqc_assets(
@@ -340,202 +712,96 @@ def get_pqc_assets(
     sort: Optional[str] = Query(default=None),
 ):
     cache_key = "pqc_assets"
+    errors = _ErrorCollector()
     cached = _cache_get(cache_key)
+    partial = False
+    tio = None
 
     if cached is None:
         tio = _get_tio()
-
-        # Step 1: one batch query per plugin category (7 calls).
-        # vuln_assets() accepts comma-separated plugin IDs → OR logic.
-        # This gives us the asset universe + which categories fired per asset.
-        # core_pqc plugins are Info severity — vuln_assets() silently drops Info
-        # by default, so we add ("severity", "eq", "info") for that category.
-        asset_store: Dict[str, dict] = {}  # uuid -> {info, categories, pqc_plugins}
-
-        for cat, group_plugins in PLUGINS.items():
-            id_str = ",".join(str(p) for p in group_plugins.keys())
-            filters = [("plugin.id", "eq", id_str)]
-            if cat == "core_pqc":
-                filters.append(("severity", "eq", "info"))
-            try:
-                assets_in_cat = list(tio.workbenches.vuln_assets(*filters))
-                for asset in assets_in_cat:
-                    uid = asset.get("id")
-                    if not uid:
-                        continue
-                    if uid not in asset_store:
-                        asset_store[uid] = {
-                            "info": asset,
-                            "categories": set(),
-                            "pqc_plugins": set(),
-                        }
-                    asset_store[uid]["categories"].add(cat)
-            except Exception:
-                pass
-
-        # Step 2: enrich each asset — OS info + PQC plugin detection.
-        # asset_vulns() returns ALL severities (including Info) unlike vuln_assets(),
-        # which silently excludes Info-severity plugins such as the core PQC set.
-        os_lookup: Dict[str, Optional[str]] = {}
-        for uid in asset_store:
-            try:
-                info = tio.workbenches.asset_info(uid)
-                os_list = info.get("operating_system") or []
-                os_lookup[uid] = _first(os_list)
-            except Exception:
-                os_lookup[uid] = None
-            try:
-                for vuln in tio.workbenches.asset_vulns(uid):
-                    pid = vuln.get("plugin_id")
-                    if pid in PQC_CORE:
-                        asset_store[uid]["pqc_plugins"].add(pid)
-            except Exception:
-                pass
-
-        result = []
-        for uid, data in asset_store.items():
-            pqc_plugins = data["pqc_plugins"]
-            categories = data["categories"]
-            has_non_pqc = bool(categories & WEAKNESS_CATS)
-            asset = data["info"]
-            result.append(
-                {
-                    "uuid": uid,
-                    "name": _asset_name(asset),
-                    "ipv4": _first(asset.get("ipv4")),
-                    "os": os_lookup.get(uid),
-                    "last_seen": asset.get("last_seen"),
-                    "pqc_findings": len(categories),
-                    **compute_verdict(pqc_plugins, has_non_pqc_findings=has_non_pqc),
-                }
-            )
-
-        _cache_set(cache_key, result)
-        cached = result
+        cached, partial = _get_or_build_fleet_rows(tio, errors)
 
     # Summary counts from full (unfiltered) cached list
-    total_at_risk = sum(1 for a in cached if a["verdict_color"] == "red")
-    quantum_safe  = sum(1 for a in cached if a["verdict_color"] == "green")
-    review        = sum(1 for a in cached if a["verdict_color"] == "amber")
-    no_data       = sum(1 for a in cached if a["verdict_color"] == "grey")
+    summary = _summarize_rows(cached)
+    estate = _get_estate_total_cached(tio)
+    coverage = _coverage_fields(len(cached), estate)
+    summary["estate_total"] = coverage["estate_total"]
+    summary["coverage_pct"] = coverage["coverage_pct"]
+    summary["assets_without_findings"] = coverage["assets_without_findings"]
 
-    result = list(cached)
-
-    if search:
-        s = search.lower()
-        result = [
-            a for a in result
-            if s in (a.get("name") or "").lower()
-            or s in (a.get("ipv4") or "").lower()
-            or s in (a.get("os") or "").lower()
-        ]
-
-    if sort:
-        reverse = sort.startswith("-")
-        field = sort.lstrip("-")
-        result = sorted(result, key=lambda a: (a.get(field) or ""), reverse=reverse)
+    result = _filter_sort_fleet_rows(cached, search, sort)
 
     return {
         "assets": result,
         "total": len(result),
-        "summary": {
-            "total_at_risk": total_at_risk,
-            "quantum_safe": quantum_safe,
-            "review": review,
-            "no_data": no_data,
-        },
+        "summary": summary,
+        "partial": partial,
+        "errors": errors.to_list(),
+        "coverage_error": coverage["coverage_error"],
     }
+
+
+@app.get("/api/pqc-assets.csv")
+def get_pqc_assets_csv(
+    search: Optional[str] = Query(default=None),
+    sort: Optional[str] = Query(default=None),
+):
+    tio = _get_tio()
+    errors = _ErrorCollector()
+    rows, partial = _get_or_build_fleet_rows(tio, errors)
+    filtered = _filter_sort_fleet_rows(rows, search, sort)
+    return Response(
+        content=_rows_to_csv(FLEET_CSV_COLUMNS, filtered),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": 'attachment; filename="pqc-posture-assets.csv"',
+            "X-Partial": "true" if partial else "false",
+            "X-Error-Count": str(errors.total_count()),
+        },
+    )
 
 
 # ─── Fleet stream endpoint (SSE) ─────────────────────────────────────────────
 @app.get("/api/pqc-assets/stream")
 def stream_pqc_assets():
     def generate():
-        # Cache hit — stream all at once
+        errors = _ErrorCollector()
+
         cached = _cache_get("pqc_assets")
-        if cached:
-            for a in cached:
-                yield f"data: {json.dumps(a)}\n\n"
-            summary = {
-                "total_at_risk": sum(1 for a in cached if a["verdict_color"] == "red"),
-                "quantum_safe":  sum(1 for a in cached if a["verdict_color"] == "green"),
-                "review":        sum(1 for a in cached if a["verdict_color"] == "amber"),
-                "no_data":       sum(1 for a in cached if a["verdict_color"] == "grey"),
-            }
-            yield f'data: {json.dumps({"done": True, "summary": summary})}\n\n'
-            return
-
-        tio = _get_tio()
-        asset_store: Dict[str, dict] = {}
-
-        # Phase 1: collect asset universe from all category batches.
-        # core_pqc plugins are Info severity — vuln_assets() silently drops Info
-        # by default, so we add ("severity", "eq", "info") for that category.
-        for cat, group_plugins in PLUGINS.items():
-            id_str = ",".join(str(p) for p in group_plugins.keys())
-            filters = [("plugin.id", "eq", id_str)]
-            if cat == "core_pqc":
-                filters.append(("severity", "eq", "info"))
+        if cached is not None:
+            rows = cached
+            partial = False
+            estate = _get_estate_total_cached()
+        else:
             try:
-                for asset in tio.workbenches.vuln_assets(*filters):
-                    uid = asset.get("id")
-                    if not uid:
-                        continue
-                    if uid not in asset_store:
-                        asset_store[uid] = {"info": asset, "categories": set(), "pqc_plugins": set()}
-                    asset_store[uid]["categories"].add(cat)
-            except Exception:
-                pass
+                tio = _get_tio()
+            except Exception as e:
+                # Surface configuration/auth failures as a final SSE event rather
+                # than crashing the stream silently.
+                msg = e.detail if isinstance(e, HTTPException) else str(e)
+                err = {
+                    "stage": "fleet",
+                    "category": None,
+                    "asset": None,
+                    "message": str(msg),
+                    "count": 1,
+                }
+                yield f'data: {json.dumps({"done": True, "error": str(msg), "partial": True, "errors": [err], "coverage_error": None})}\n\n'
+                return
 
-        # Phase 2: parallel enrichment — OS info + PQC plugin detection per asset.
-        # asset_vulns() returns ALL severities (including Info) unlike vuln_assets(),
-        # which silently drops Info-severity plugins such as the core PQC set.
-        def enrich(uid: str, data: dict) -> dict:
-            try:
-                info = tio.workbenches.asset_info(uid)
-                os_val = _first(info.get("operating_system") or [])
-            except Exception:
-                os_val = None
-            try:
-                for vuln in tio.workbenches.asset_vulns(uid):
-                    pid = vuln.get("plugin_id")
-                    if pid in PQC_CORE:
-                        data["pqc_plugins"].add(pid)
-            except Exception:
-                pass
-            asset = data["info"]
-            pqc_plugins = data["pqc_plugins"]
-            categories = data["categories"]
-            has_non_pqc = bool(categories & WEAKNESS_CATS)
-            return {
-                "uuid": uid,
-                "name": _asset_name(asset),
-                "ipv4": _first(asset.get("ipv4")),
-                "os": os_val,
-                "last_seen": asset.get("last_seen"),
-                "pqc_findings": len(categories),
-                **compute_verdict(pqc_plugins, has_non_pqc_findings=has_non_pqc),
-            }
+            rows, partial = _get_or_build_fleet_rows(tio, errors)
+            estate = _get_estate_total_cached(tio)
 
-        result = []
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            futures = {executor.submit(enrich, uid, data): uid for uid, data in asset_store.items()}
-            for fut in as_completed(futures):
-                try:
-                    record = fut.result()
-                    result.append(record)
-                    yield f"data: {json.dumps(record)}\n\n"
-                except Exception:
-                    pass
+        for a in rows:
+            yield f"data: {json.dumps(a)}\n\n"
 
-        _cache_set("pqc_assets", result)
-        summary = {
-            "total_at_risk": sum(1 for a in result if a["verdict_color"] == "red"),
-            "quantum_safe":  sum(1 for a in result if a["verdict_color"] == "green"),
-            "review":        sum(1 for a in result if a["verdict_color"] == "amber"),
-            "no_data":       sum(1 for a in result if a["verdict_color"] == "grey"),
-        }
-        yield f'data: {json.dumps({"done": True, "summary": summary})}\n\n'
+        coverage = _coverage_fields(len(rows), estate)
+        summary = _summarize_rows(rows)
+        summary["estate_total"] = coverage["estate_total"]
+        summary["coverage_pct"] = coverage["coverage_pct"]
+        summary["assets_without_findings"] = coverage["assets_without_findings"]
+
+        yield f'data: {json.dumps({"done": True, "summary": summary, "partial": partial, "errors": errors.to_list(), "coverage_error": coverage["coverage_error"]})}\n\n'
 
     return StreamingResponse(
         generate(),
@@ -571,13 +837,33 @@ def get_asset_detail(uuid: str):
     # Build plugin presence map
     plugin_ids_present: Set[int] = set()
     plugin_map: Dict[int, dict] = {}
+    unregistered_pqc: Dict[int, dict] = {}
 
     for vuln in raw_vulns:
-        pid = vuln.get("plugin_id")
-        if pid is None or pid not in ALL_PLUGIN_IDS:
+        pid_raw = vuln.get("plugin_id")
+        pid = _coerce_int(pid_raw) if pid_raw is not None else None
+        if pid is None:
+            continue
+        sev_int = vuln.get("severity", 0)
+        if pid not in ALL_PLUGIN_IDS:
+            plugin_name = vuln.get("plugin_name") or ""
+            matched = matches_pqc_keyword(plugin_name)
+            if matched:
+                existing = unregistered_pqc.get(pid)
+                if existing is None:
+                    unregistered_pqc[pid] = {
+                        "id": pid,
+                        "name": plugin_name,
+                        "severity": SEVERITY_NAMES.get(sev_int, str(sev_int)),
+                        "count": vuln.get("count", 1),
+                        "matched_keywords": list(matched),
+                    }
+                else:
+                    for kw in matched:
+                        if kw not in existing["matched_keywords"]:
+                            existing["matched_keywords"].append(kw)
             continue
         plugin_ids_present.add(pid)
-        sev_int = vuln.get("severity", 0)
         plugin_map[pid] = {
             "id": pid,
             "name": PLUGIN_NAMES.get(pid) or vuln.get("plugin_name") or "",
@@ -607,29 +893,41 @@ def get_asset_detail(uuid: str):
     )
 
     if 298387 in plugin_ids_present:
-        raw_parts = []
-        try:
-            outputs = list(tio.workbenches.asset_vuln_output(uuid, 298387))
-            for record in outputs:
-                raw = record.get("plugin_output", "")
-                raw_parts.append(raw)
-                if "truncated" in raw.lower():
-                    shors_truncated = True
-        except Exception:
-            try:
-                resp = tio._api.get(
-                    f"workbenches/assets/{uuid}/vulnerabilities/298387/outputs"
-                ).json()
-                for rec in resp.get("outputs", []):
-                    raw = rec.get("plugin_output", "")
-                    raw_parts.append(raw)
-                    if "truncated" in raw.lower():
-                        shors_truncated = True
-            except Exception:
-                pass
-
-        shors_raw_output = "\n".join(raw_parts).strip()
+        # Historical behavior: 298387 fetch failures are silent (empty output).
+        shors_raw_output, shors_truncated, _shors_fetch_err = _fetch_plugin_output(
+            tio, uuid, 298387
+        )
         shors_services = _parse_shors_output(shors_raw_output)
+
+    # Cipher/protocol inventory from plugin 277652 (JSON output)
+    cipher_inventory: List[dict] = []
+    cipher_inventory_truncated = False
+    cipher_inventory_error: Optional[str] = None
+
+    if 277652 in plugin_ids_present:
+        inv_raw_text, inv_truncated, inv_fetch_err = _fetch_plugin_output(
+            tio, uuid, 277652
+        )
+        cipher_inventory_truncated = inv_truncated
+        if inv_fetch_err is not None:
+            cipher_inventory_error = (
+                f"Failed to fetch plugin 277652 output: {inv_fetch_err}"
+            )
+        elif not inv_raw_text.strip():
+            cipher_inventory_error = "Plugin 277652 produced no inventory output"
+        else:
+            try:
+                cipher_inventory = parse_277652(inv_raw_text)
+            except Exception as e:
+                cipher_inventory = []
+                cipher_inventory_error = (
+                    f"Could not parse plugin 277652 JSON inventory: {e}"
+                )
+                if inv_truncated:
+                    cipher_inventory_error += (
+                        " (plugin output was truncated, so the inventory "
+                        "may be incomplete)"
+                    )
 
     # Extract asset fields
     fqdns    = asset_info.get("fqdn")     or []
@@ -656,10 +954,104 @@ def get_asset_detail(uuid: str):
         "shors_truncated": shors_truncated,
         "shors_tenable_url": shors_tenable_url,
         "plugin_ids_present": sorted(plugin_ids_present),
+        "unregistered_pqc_plugins": sorted(
+            unregistered_pqc.values(), key=lambda p: p["id"]
+        ),
+        "cipher_inventory": cipher_inventory,
+        "cipher_inventory_error": cipher_inventory_error,
+        "cipher_inventory_truncated": cipher_inventory_truncated,
     }
 
     _cache_set(cache_key, result)
     return result
+
+
+@app.get("/api/asset/{uuid}/inventory.csv")
+def get_asset_inventory_csv(uuid: str):
+    detail = get_asset_detail(uuid)
+    inv_rows = detail.get("cipher_inventory") or []
+    asset = {
+        "uuid": detail.get("uuid", uuid),
+        "name": detail.get("name"),
+        "ipv4": detail.get("ipv4"),
+        "os": detail.get("os"),
+    }
+    rows = [_inventory_csv_row(asset, inv) for inv in inv_rows]
+    has_error = bool(detail.get("cipher_inventory_error"))
+    safe_uuid = re.sub(r"[^A-Za-z0-9._-]", "_", uuid)
+    return Response(
+        content=_rows_to_csv(INVENTORY_CSV_COLUMNS, rows),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="pqc-inventory-{safe_uuid}.csv"'
+            ),
+            "X-Inventory-Error": "true" if has_error else "false",
+            "X-Inventory-Rows": str(len(rows)),
+        },
+    )
+
+
+@app.get("/api/inventory.csv")
+def get_inventory_csv(
+    search: Optional[str] = Query(default=None),
+    sort: Optional[str] = Query(default=None),
+):
+    tio = _get_tio()
+    errors = _ErrorCollector()
+    fleet_rows, fleet_partial = _get_or_build_fleet_rows(tio, errors)
+    filtered = _filter_sort_fleet_rows(fleet_rows, search, sort)
+    candidates = [
+        row for row in filtered
+        if 277652 in (row.get("plugin_ids") or [])
+    ]
+
+    def _process(row):
+        try:
+            return row, _inventory_rows_for_asset(
+                tio,
+                row.get("uuid") or "",
+                row.get("name"),
+                row.get("ipv4"),
+                row.get("os"),
+            )
+        except Exception as e:
+            return row, ([], str(e))
+
+    if candidates:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(_process, candidates))
+    else:
+        results = []
+
+    inv_rows: List[dict] = []
+    inv_error_count = 0
+    inv_error_samples: List[str] = []
+    for row, (rows, err) in results:
+        if err:
+            inv_error_count += 1
+            if len(inv_error_samples) < MAX_ERROR_SAMPLES_PER_STAGE:
+                inv_error_samples.append(
+                    f"{row.get('uuid') or '?'}: {err}"
+                )
+        inv_rows.extend(rows)
+
+    partial = fleet_partial or bool(inv_error_count)
+    total_errors = errors.total_count() + inv_error_count
+    # Bulk inventory is not cached; repeated requests re-fetch plugin output
+    # so a partial/transient API failure never sticks as stale data.
+    return Response(
+        content=_rows_to_csv(INVENTORY_CSV_COLUMNS, inv_rows),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                'attachment; filename="pqc-posture-inventory.csv"'
+            ),
+            "X-Partial": "true" if partial else "false",
+            "X-Error-Count": str(total_errors),
+            "X-Inventory-Assets": str(len(candidates)),
+        },
+    )
 
 
 # ─── Static files & page routes ──────────────────────────────────────────────

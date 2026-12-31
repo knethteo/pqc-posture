@@ -68,13 +68,14 @@
 
 <footer>
   Data source: <a href="https://cloud.tenable.com" target="_blank" rel="noopener">Tenable Vulnerability Management</a>
-  via Workbench API. Plugin IDs: 277650, 277651, 277652, 277653, 277654, 298387 and related crypto-agility checks.
+  via Workbench API for asset detail and Tenable Export API for fleet aggregation.
+  Plugin IDs: <span id="footer-plugins">configured PQC plugin registry</span>.
   Only findings present in Tenable scan data are shown — no data is fabricated.
 </footer>
 
 <script src="/static/app.js"></script>
 <script>
-// ── Category labels ───────────────────────────────────────────────────────────
+// ── Category labels (merged with /api/plugins categories at runtime) ──────────
 const CAT_LABELS = {
   core_pqc:           "Core PQC signals",
   cipher_inventory:   "Cipher / algorithm inventory",
@@ -85,8 +86,118 @@ const CAT_LABELS = {
   windows_ad:         "Windows / Active Directory",
 };
 
-// Plugin 138330 (TLS 1.3) is a GOOD signal when present
+const CAT_BASE_ORDER = [
+  "core_pqc","cipher_inventory","weak_key_exchange","ssh_hygiene",
+  "cert_crypto_agility","legacy_protocols","windows_ad"
+];
+
+// Plugin 138330 (TLS 1.3) is a GOOD signal when present.
+// Additional "safe" role plugins are added from /api/plugins.
 const GOOD_PLUGINS = new Set([138330, 277653]);
+
+// ── Dynamic plugin registry metadata (/api/plugins) ───────────────────────────
+let pluginsMetaPromise = null;
+let pluginsMetaLoaded = false;
+let pluginsMeta = null;
+let lastReportData = null;
+
+function applyPluginsMeta(d) {
+  if (!d || typeof d !== "object") return;
+  pluginsMeta = d;
+  const cats = d.categories;
+  if (cats && typeof cats === "object") {
+    for (const [key, val] of Object.entries(cats)) {
+      if (val && typeof val.label === "string" && val.label) {
+        CAT_LABELS[key] = val.label;
+      }
+    }
+  }
+  const plugins = Array.isArray(d.plugins) ? d.plugins : [];
+  for (const p of plugins) {
+    if (p && p.role === "safe" && p.id !== undefined && p.id !== null && !isNaN(Number(p.id))) {
+      GOOD_PLUGINS.add(Number(p.id));
+    }
+  }
+}
+
+function loadPluginsMeta() {
+  if (pluginsMetaLoaded) return Promise.resolve(true);
+  if (!pluginsMetaPromise) {
+    pluginsMetaPromise = fetch("/api/plugins")
+      .then(res => (res.ok ? res.json() : null))
+      .then(d => {
+        if (d) {
+          applyPluginsMeta(d);
+          pluginsMetaLoaded = true;
+        }
+        return pluginsMetaLoaded;
+      })
+      .catch(() => false)
+      .then(ok => {
+        if (!ok) pluginsMetaPromise = null;
+        return ok;
+      });
+  }
+  return pluginsMetaPromise;
+}
+
+function categoryOrder(byCategory) {
+  const order = [...CAT_BASE_ORDER];
+  const metaCats = (pluginsMeta && pluginsMeta.categories) || {};
+  for (const key of Object.keys(metaCats)) {
+    if (!order.includes(key)) order.push(key);
+  }
+  for (const key of Object.keys(byCategory || {})) {
+    if (!order.includes(key)) order.push(key);
+  }
+  if (!order.includes("other")) order.push("other");
+  return order;
+}
+
+// ── Unregistered PQC plugins warning ─────────────────────────────────────────
+function unregisteredBlock(d) {
+  const list = Array.isArray(d.unregistered_pqc_plugins) ? d.unregistered_pqc_plugins : [];
+  if (list.length === 0) return "";
+  const rows = list.map(p => {
+    if (!p || typeof p !== "object") return "";
+    const kw = Array.isArray(p.matched_keywords)
+      ? p.matched_keywords.join(", ")
+      : (p.matched_keywords ?? "—");
+    return `
+      <tr>
+        <td>${esc(p.id ?? "—")}</td>
+        <td>${esc(p.name ?? "—")}</td>
+        <td>${esc(p.severity ?? "—")}</td>
+        <td>${esc(p.count ?? "—")}</td>
+        <td>${esc(kw || "—")}</td>
+      </tr>`;
+  }).join("");
+  return `
+    <div class="unregistered-warning">
+      <div class="unregistered-warning-head">
+        Unregistered PQC-related plugins detected
+      </div>
+      <p>
+        These plugin IDs matched PQC-related keywords but are not in the configured registry,
+        so they are not reflected in the verdict above. Consider reviewing them for
+        <code>pqc_plugins.json</code>.
+      </p>
+      <div class="table-wrap" style="margin-top:10px">
+        <table class="plugin-table">
+          <thead>
+            <tr>
+              <th>Plugin ID</th>
+              <th>Name</th>
+              <th>Severity</th>
+              <th>Count</th>
+              <th>Matched keywords</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+    </div>`;
+}
 
 // ── Render full report ────────────────────────────────────────────────────────
 function renderReport(d) {
@@ -124,10 +235,8 @@ function renderReport(d) {
     byCategory[cat].push(parseInt(pid));
   }
 
-  const CAT_ORDER = [
-    "core_pqc","cipher_inventory","weak_key_exchange","ssh_hygiene",
-    "cert_crypto_agility","legacy_protocols","windows_ad","other"
-  ];
+  // Category display order: base order + any categories reported by /api/plugins
+  const CAT_ORDER = categoryOrder(byCategory);
 
   // TLS versions detected
   const tlsPluginMap = {
@@ -212,6 +321,86 @@ function renderReport(d) {
       </div>`;
   };
 
+  // Cipher / algorithm inventory (plugin 277652)
+  const invBlock = () => {
+    const rows = Array.isArray(d.cipher_inventory) ? d.cipher_inventory : [];
+    const invErr = (typeof d.cipher_inventory_error === "string")
+      ? d.cipher_inventory_error.trim()
+      : "";
+    const truncated = Boolean(d.cipher_inventory_truncated);
+    if (!invErr && rows.length === 0) return "";
+
+    const classMap = {
+      "pqc":                  "green",
+      "pqc-hybrid":           "green",
+      "classical-asymmetric": "red",
+      "weak":                 "red",
+      "symmetric":            "grey",
+      "hash":                 "grey",
+      "unknown":              "grey",
+    };
+    const tagHtml = raw => {
+      const val = String(raw ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "");
+      const cls = classMap[val] || "grey";
+      return `<span class="inv-tag ${cls}">${esc(raw ?? "—")}</span>`;
+    };
+
+    const errorNote = invErr
+      ? `<div class="inv-warning" role="alert">
+           <strong>Cipher / algorithm inventory unavailable</strong> — plugin 277652 output
+           could not be retrieved or parsed: ${esc(invErr)}
+           ${truncated ? " Output was truncated, so results may also be incomplete." : ""}
+         </div>`
+      : "";
+
+    const tableRows = rows.map(r => `
+      <tr>
+        <td>${esc(r.protocol ?? "—")}</td>
+        <td>${esc(r.port ?? "—")}</td>
+        <td>${esc(r.protocol_version ?? "—")}</td>
+        <td>${esc(r.algorithm_role ?? "—")}</td>
+        <td class="inv-algo">${esc(r.algorithm ?? "—")}</td>
+        <td>${tagHtml(r.quantum_classification)}</td>
+        <td class="muted">${esc(r.notes ?? "—")}</td>
+      </tr>`).join("");
+
+    const tableBlock = rows.length
+      ? `<div class="table-wrap" style="margin:12px 0 0">
+           <table class="plugin-table inv-table">
+             <thead>
+               <tr>
+                 <th>Protocol</th>
+                 <th>Port</th>
+                 <th>Version</th>
+                 <th>Role</th>
+                 <th>Algorithm</th>
+                 <th>Classification</th>
+                 <th>Notes</th>
+               </tr>
+             </thead>
+             <tbody>${tableRows}</tbody>
+           </table>
+           ${truncated ? `<div class="inv-footer">Output was truncated by Tenable. The inventory below may be incomplete.</div>` : ""}
+         </div>`
+      : "";
+
+    const csvLink = d.uuid
+      ? `<div class="inv-actions">
+           <a class="btn-download" href="/api/asset/${encodeURIComponent(d.uuid)}/inventory.csv">Download inventory CSV</a>
+         </div>`
+      : "";
+
+    return `
+      <div class="section">
+        <div class="section-header">Cipher / algorithm inventory (plugin 277652)</div>
+        <div class="section-body" style="padding-top:12px">
+          ${errorNote}
+          ${tableBlock}
+          ${csvLink}
+        </div>
+      </div>`;
+  };
+
   el.innerHTML = `
 
     <!-- Header banner -->
@@ -222,6 +411,9 @@ function renderReport(d) {
       </div>
       <div>${pillHtml(d.verdict_color, d.verdict)}</div>
     </div>
+
+    <!-- Unregistered PQC plugin warning (hidden unless detected) -->
+    ${unregisteredBlock(d)}
 
     <!-- 3 security status cards -->
     <div class="cards-3">
@@ -298,6 +490,9 @@ function renderReport(d) {
     <!-- Shor's cipher table -->
     ${shorsBlock()}
 
+    <!-- Cipher / algorithm inventory (plugin 277652) -->
+    ${invBlock()}
+
     <!-- All PQC + crypto findings table -->
     <div class="section">
       <div class="section-header">PQC &amp; cryptography findings</div>
@@ -355,10 +550,23 @@ async function lookup(uuid) {
     `<div style="padding:32px;text-align:center;color:var(--text-muted)">
        <span class="spinner"></span> Fetching asset data…
      </div>`;
+  const metaReady = loadPluginsMeta();
   try {
     const data = await apiFetch(`/api/asset/${encodeURIComponent(uuid)}`);
     if (!data) return;
+    lastReportData = data;
+    // Give the plugin registry a brief chance to resolve so labels/roles apply
+    // on the first render; if it arrives later we re-render once it lands.
+    await Promise.race([
+      metaReady,
+      new Promise(resolve => setTimeout(resolve, 3000)),
+    ]);
     renderReport(data);
+    if (!pluginsMetaLoaded) {
+      metaReady.then(ok => {
+        if (ok && lastReportData === data) renderReport(data);
+      });
+    }
     // Update URL without reloading
     history.replaceState(null, "", `/asset?uuid=${encodeURIComponent(uuid)}`);
   } catch (err) {
@@ -376,7 +584,30 @@ document.getElementById("uuid-input").addEventListener("keydown", e => {
   if (e.key === "Enter") lookup(e.target.value.trim());
 });
 
+// ── Footer: dynamic configured plugin list ────────────────────────────────────
+function loadFooterPlugins() {
+  const el = document.getElementById("footer-plugins");
+  if (!el) return;
+  fetch("/api/plugins")
+    .then(res => (res.ok ? res.json() : null))
+    .then(data => {
+      const plugins = (data && Array.isArray(data.plugins)) ? data.plugins : [];
+      const ids = plugins
+        .map(p => (p && p.id !== undefined && p.id !== null) ? p.id : null)
+        .filter(id => id !== null);
+      if (ids.length === 0) return; // keep fallback wording
+      const sorted = [...ids].sort((a, b) => {
+        const na = Number(a), nb = Number(b);
+        return (!isNaN(na) && !isNaN(nb)) ? na - nb : String(a).localeCompare(String(b));
+      });
+      el.textContent = sorted.join(", ");
+    })
+    .catch(() => { /* keep fallback wording */ });
+}
+
 // ── Deep-link via ?uuid= ──────────────────────────────────────────────────────
+loadFooterPlugins();
+loadPluginsMeta();
 checkConfigured().then(() => {
   const uuid = new URLSearchParams(window.location.search).get("uuid");
   if (uuid) lookup(uuid);

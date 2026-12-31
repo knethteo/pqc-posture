@@ -4,7 +4,7 @@ Post-Quantum Cryptography readiness dashboard for Tenable Vulnerability Manageme
 
 ## Screenshots
 
-**Fleet view** — summary tiles (Not Quantum-Safe / Quantum-Safe / Review / Total Assets) with a searchable asset table showing each host's verdict, PQC finding count, and last-seen date.
+**Fleet view** — summary tiles (Not Quantum-Safe / Quantum-Safe / Review / Total Assets) with a searchable asset table showing each host's verdict, PQC plugin hit count, and last-seen date.
 
 ![Fleet view](docs/screenshots/SCR-20260622-seag-2.png)
 
@@ -112,12 +112,29 @@ Open http://localhost:8000
 
 If you have [Docker](https://www.docker.com/get-started/) installed, you can skip the Python/venv setup entirely and run the app in a container instead.
 
-Make sure you've completed Step 4 (configure your `.env` file) first, then:
+The image does not contain any API keys. `.env`, `.env.*` and `.tio_keys` are excluded via `.dockerignore`, and the Dockerfile copies only `main.py`, `plugins_registry.py`, `pqc_plugins.json`, `pqc_parsers.py` and `static/` — the build context is never copied wholesale. Keys are supplied at runtime, either with `--env-file .env` (see Step 4) or by entering them in the in-app Settings page after the container starts.
+
+Build the image (no `.env` file is required at build time):
 
 ```bash
 docker build -t pqc-posture .
+```
+
+Run with keys from a local `.env` file:
+
+```bash
 docker run -p 8000:8000 --env-file .env pqc-posture
 ```
+
+Or, to enter the keys in the Settings page at http://localhost:8000/settings instead, run without an env file:
+
+```bash
+docker run -p 8000:8000 pqc-posture
+```
+
+Keys entered through the Settings page are written to `.tio_keys` inside the container filesystem and last only for that container's lifetime. They are lost if the container is removed/recreated; use `--env-file` (or pass the env vars) to persist keys across container replacement.
+
+The container runs as a non-root user and exposes a health check at `http://localhost:8000/api/status`.
 
 ## API keys
 
@@ -131,14 +148,57 @@ You can also enter them via the in-app setup page — they are stored locally in
 | GET | `/` | Fleet overview (Page 1) |
 | GET | `/asset?uuid=<uuid>` | Asset detail (Page 2) |
 | GET | `/setup` | API key setup |
-| GET | `/api/pqc-assets` | JSON: all at-risk assets |
+| GET | `/api/pqc-assets` | JSON: fleet PQC summary and assets |
+| GET | `/api/pqc-assets.csv` | CSV download of the fleet table (optional `search`/`sort`) |
+| GET | `/api/pqc-assets/stream` | SSE stream of fleet assets plus final `done` event |
 | GET | `/api/asset/{uuid}` | JSON: full PQC detail for one asset |
+| GET | `/api/asset/{uuid}/inventory.csv` | CSV download of plugin 277652 algorithm inventory for one asset |
+| GET | `/api/inventory.csv` | CSV download of plugin 277652 algorithm inventory across the fleet |
+| GET | `/api/plugins` | JSON: configured plugin registry (categories, plugins, keywords) |
+| GET | `/api/plugins/discover?days=30` | JSON: recently updated plugins matching PQC keywords |
 | GET | `/api/status` | JSON: whether keys are configured |
 | POST | `/api/auth` | Set API keys at runtime |
 
 ## PQC plugin set
 
-Configured in `main.py` as `PLUGINS` — a single dict grouped by category. Edit it there to add/remove plugin IDs.
+The plugin registry is externalized from the code:
+
+- `pqc_plugins.json` (repo root) defines `categories` (`label`, `core`, `weakness` flags), `plugins` (`id`, `name`, `category`, `role`), and `discovery_keywords`.
+- `plugins_registry.py` loads the JSON and exposes the derived sets used by the app.
+
+Plugin roles drive verdicts: `not_safe` for plugins 277650 and 298387, `safe` for 277653, and `context` for all other configured plugins. To add or remove plugin IDs, edit `pqc_plugins.json` — no code changes are required. `GET /api/plugins` returns the active registry.
+
+To find newly released Tenable plugins that might be PQC-relevant, call the discovery endpoint (default `days=30`, range 1–365):
+
+```bash
+curl http://localhost:8000/api/plugins/discover?days=30
+```
+
+It scans recently updated Tenable plugins (`tio.plugins.list(last_updated=...)`), matches `discovery_keywords` against plugin name, synopsis, and description, excludes already-configured IDs, and returns enriched candidates (`id`, `name`, `family`, `synopsis`, `publication_date`, `modification_date`, `matched_keywords`). Plugin discovery may require plugin-list API scope; on failure it returns HTTP 502 with a `detail` message.
+
+## Algorithm inventory (plugin 277652) and CSV export
+
+`pqc_parsers.py` parses the output of plugin **277652** ("Target Cipher Inventory") into a normalized algorithm inventory. It locates JSON embedded in the plugin output — tolerating prefix/suffix text, multiple JSON documents, and casing/key-name variants. It supports both Tenable's documented field style (`Encaps`, `Port`, `Curve Group`, `Ciphersuite` for TLS; `Proto`, `Port`, `Name` for SSH) and the observed real-world shape from a 2026-12-31 k8s-lab scan: an array of `{"proto": "...", "ports": [{"port": "...", "ciphers": [{"name": "...", "type": "key exchange" | "host auth" | "encryption" | "message auth"}]}]}`. TLS ciphersuites are decomposed into `key_exchange`, `authentication`, `cipher`, and `hash` component rows plus curve-group `key_exchange` rows; SSH algorithms become `host-key`, `key-exchange`, `cipher`, and `mac` rows using the explicit type when present or inferred roles otherwise. The module also hosts the 298387 (Shor's) parser (TLS and SSH output formats) and the parser registry (`PARSERS`, `get_parser`, `parse_inventory`).
+
+Each normalized inventory row has:
+
+`protocol` (`TLS`/`SSH`/`unknown`), `port`, `protocol_version`, `algorithm_role`, `algorithm`, `source_field`, `quantum_classification`, `notes`.
+
+`quantum_classification` is one of `pqc`, `pqc-hybrid`, `classical-asymmetric`, `symmetric`, `hash`, `weak`, or `unknown`.
+
+**Asset detail fields.** `GET /api/asset/{uuid}` adds `cipher_inventory` (list of normalized rows), `cipher_inventory_error` (string or `null`), and `cipher_inventory_truncated` (bool). When 277652 output is missing or unparseable, or fetching it fails, `cipher_inventory` is empty and `cipher_inventory_error` explains why. Fleet rows also include `plugin_ids` — the list of configured plugin IDs that have findings on that asset.
+
+**CSV endpoints.** All CSV exports protect against spreadsheet formula injection: cells beginning with `=`, `+`, `-`, `@`, tab, or CR are prefixed with `'`.
+
+| Endpoint | Content | Response headers | Filename |
+|---|---|---|---|
+| `GET /api/pqc-assets.csv` | Fleet CSV: `uuid, name, ipv4, os, verdict, verdict_color, pqc_findings, last_seen`. Optional `search`/`sort`. | `X-Partial`, `X-Error-Count` | `pqc-posture-assets.csv` |
+| `GET /api/inventory.csv` | Combined 277652 inventory for fleet rows whose `plugin_ids` include 277652 (optional `search`/`sort`; per-asset fetch is concurrent and errors are aggregated). | `X-Partial`, `X-Error-Count`, `X-Inventory-Assets` | Server-provided attachment filename |
+| `GET /api/asset/{uuid}/inventory.csv` | One asset's 277652 inventory with asset metadata (`asset_uuid`, `asset_name`, `ipv4`, `os`) plus the inventory columns. | `X-Inventory-Error`, `X-Inventory-Rows` | Sanitized filename |
+
+Inventory CSV columns: `asset_uuid, asset_name, ipv4, os, plugin_id, protocol, port, protocol_version, algorithm_role, algorithm, quantum_classification, source_field, notes`.
+
+> **Schema note:** verified against a real 277652 finding produced by a Cryptographic Inventory scan in the k8s lab (2026-12-31): the JSON is embedded in `plugin_output` (no separate attachment download was needed for the observed SSH record) and uses the real `proto` / `ports` / `ciphers` (`name`, `type`) shape above. The observed lab output covered SSH; a real TLS-shaped 277652 record was not captured on that tenant, though the parser applies the same real-shape handling to TLS and also supports the documented field style. If a deployment exposes only a binary/attachment reference rather than embedded JSON, `cipher_inventory_error` will report that.
 
 ## Verdict logic
 
@@ -155,10 +215,24 @@ Each asset is assigned one of four verdicts based solely on which Nessus plugins
 
 The first Review trigger (partial PQC) means the asset has mixed coverage — some services are already hardened, but others are still reachable with classical crypto. The second (no PQC scan yet) means the PQC-specific plugins simply haven't run against this asset yet. In both cases a definitive verdict requires either 277650 or 277653 to fire without the other.
 
+## Partial results, errors, and coverage
+
+Fleet queries are best-effort across several API stages. `/api/pqc-assets` always includes:
+
+- `partial` — `true` if any fleet query stage failed. Partial/errored fleet results are **not** cached, so a retry can recover.
+- `errors` — entries of `{stage, category, asset, message, count}`. Samples are capped at 20 per stage and `count` is the true total for that stage; stages are `export` (fleet export API) and `fleet` (top-level configuration/auth failure).
+- `coverage_error` — error string or `null` when the best-effort estate coverage lookup fails. It does **not** mark the fleet result partial.
+
+`summary` also includes `estate_total` (int or null), `coverage_pct` (float or null), and `assets_without_findings` (int or null). `coverage_pct` is the share of the estate with findings from the configured crypto plugins — it is **not** guaranteed PQC scan coverage. Estate totals are fetched separately via `tio.exports.assets()` and cached longer than fleet data.
+
+`/api/pqc-assets/stream` sends each asset as an SSE event and ends with a `done` event containing `summary`, `partial`, `errors`, and `coverage_error`. If keys or configuration are missing, it emits a single `done` event with an `error` field.
+
 ## Caching
 
-Workbench calls are cached in memory for 10 minutes. Cache is cleared when new API keys are set. Restart the server to force a full refresh.
+Fleet and asset-detail responses are cached in memory for 10 minutes; estate coverage is cached longer (~1 hour). Partial/errored fleet results are never cached. Cache is cleared when new API keys are set. Restart the server to force a full refresh.
 
 ## Data source
 
-All findings are sourced from Tenable Vulnerability Management via the Workbench API. No data is fabricated. Truncated plugin outputs are flagged with a link to the Tenable console.
+Fleet aggregation uses the Tenable Export API (`tio.exports.vulns` filtered to all configured plugin IDs with `state=["OPEN", "REOPENED"]`), chunked so it is not bound by the Workbench API's 5,000-asset limit. All severities are included. Per-asset detail and plugin outputs still use the Workbench API (`asset_vulns`, `asset_vuln_output`). Estate coverage is best-effort via `tio.exports.assets()`.
+
+`pqc_findings` on each fleet row is the number of **distinct configured plugin hits** for that asset (shown in the UI as "# PQC plugin hits"). No data is fabricated. Truncated plugin outputs are flagged with a link to the Tenable console.
