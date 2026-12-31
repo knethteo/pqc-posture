@@ -30,14 +30,17 @@
     <h1>Settings</h1>
   </div>
 
-  <div class="settings-tabs">
-    <button class="tab-btn active" data-tab="setup">Setup</button>
-    <button class="tab-btn" data-tab="status">Status</button>
-    <button class="tab-btn" data-tab="plugins">Plugins</button>
+  <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+    <button class="tab-btn active" id="tab-btn-setup" data-tab="setup"
+            role="tab" aria-selected="true" aria-controls="tab-setup">Setup</button>
+    <button class="tab-btn" id="tab-btn-status" data-tab="status"
+            role="tab" aria-selected="false" aria-controls="tab-status">Status</button>
+    <button class="tab-btn" id="tab-btn-plugins" data-tab="plugins"
+            role="tab" aria-selected="false" aria-controls="tab-plugins">Plugins</button>
   </div>
 
   <!-- Setup tab -->
-  <div class="tab-panel active" id="tab-setup">
+  <div class="tab-panel active" id="tab-setup" role="tabpanel" aria-labelledby="tab-btn-setup">
     <div class="setup-card" style="margin:0">
       <h1>Connect to Tenable</h1>
       <p>
@@ -67,7 +70,7 @@
   </div>
 
   <!-- Status tab -->
-  <div class="tab-panel" id="tab-status">
+  <div class="tab-panel" id="tab-status" role="tabpanel" aria-labelledby="tab-btn-status">
     <div id="status-content">
       <div style="color:var(--text-muted);font-size:14px">
         <span class="spinner"></span> Loading connection status…
@@ -76,7 +79,7 @@
   </div>
 
   <!-- Plugins tab -->
-  <div class="tab-panel" id="tab-plugins">
+  <div class="tab-panel" id="tab-plugins" role="tabpanel" aria-labelledby="tab-btn-plugins">
     <div id="plugins-content">
       <div style="color:var(--text-muted);font-size:14px">
         <span class="spinner"></span> Loading plugin registry…
@@ -94,7 +97,11 @@
 <script>
 // ── Tab switching ─────────────────────────────────────────────────────────────
 function activateTab(name) {
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+  document.querySelectorAll(".tab-btn").forEach(b => {
+    const active = b.dataset.tab === name;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", active ? "true" : "false");
+  });
   document.querySelectorAll(".tab-panel").forEach(p => p.classList.toggle("active", p.id === `tab-${name}`));
   history.replaceState(null, "", `/settings?tab=${name}`);
   if (name === "status") loadStatus();
@@ -126,16 +133,16 @@ document.getElementById("setup-form").addEventListener("submit", async e => {
     });
 
     if (res.ok) {
-      msg.innerHTML = `<div class="alert success">Connected. Redirecting…</div>`;
+      msg.innerHTML = `<div class="alert success" role="status">Connected. Redirecting…</div>`;
       setTimeout(() => window.location.href = "/", 800);
     } else {
       const data = await res.json().catch(() => ({}));
-      msg.innerHTML = `<div class="alert error">${esc(data.detail ?? "Unknown error")}</div>`;
+      msg.innerHTML = `<div class="alert error" role="alert">${esc(data.detail ?? "Unknown error")}</div>`;
       btn.disabled = false;
       btn.textContent = "Test & save credentials";
     }
   } catch (err) {
-    msg.innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    msg.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
     btn.disabled = false;
     btn.textContent = "Test & save credentials";
   }
@@ -176,7 +183,7 @@ async function loadStatus() {
         </div>
       </div>`;
   } catch (err) {
-    el.innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    el.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
   }
 }
 
@@ -196,7 +203,7 @@ async function loadPlugins() {
     renderPlugins();
   } catch (err) {
     pluginsLoaded = false;
-    el.innerHTML = `<div class="alert error">${esc(err.message)}</div>`;
+    el.innerHTML = `<div class="alert error" role="alert">${esc(err.message)}</div>`;
   }
 }
 
@@ -257,10 +264,10 @@ function renderPlugins() {
         <table class="plugin-table">
           <thead>
             <tr>
-              <th>Plugin ID</th>
-              <th>Name</th>
-              <th>Category</th>
-              <th>Role</th>
+              <th scope="col">Plugin ID</th>
+              <th scope="col">Name</th>
+              <th scope="col">Category</th>
+              <th scope="col">Role</th>
             </tr>
           </thead>
           <tbody>
@@ -303,7 +310,7 @@ async function runDiscovery() {
     const d = await apiFetch("/api/plugins/discover?days=30");
     renderDiscovery(d);
   } catch (err) {
-    if (out) out.innerHTML = `<div class="alert error">${esc(err.message ?? "Plugin discovery failed")}</div>`;
+    if (out) out.innerHTML = `<div class="alert error" role="alert">${esc(err.message ?? "Plugin discovery failed")}</div>`;
   } finally {
     discoverRunning = false;
     const stillThere = document.getElementById("discover-btn");
@@ -318,7 +325,7 @@ function renderDiscovery(d) {
   const out = document.getElementById("discover-result");
   if (!out) return;
   if (!d || typeof d !== "object") {
-    out.innerHTML = `<div class="alert error">Unexpected response from plugin discovery.</div>`;
+    out.innerHTML = `<div class="alert error" role="alert">Unexpected response from plugin discovery.</div>`;
     return;
   }
   const candidates = Array.isArray(d.candidates) ? d.candidates : [];
@@ -357,13 +364,13 @@ function renderDiscovery(d) {
       <table class="plugin-table">
         <thead>
           <tr>
-            <th>Plugin ID</th>
-            <th>Name</th>
-            <th>Family</th>
-            <th>Synopsis</th>
-            <th>Published</th>
-            <th>Modified</th>
-            <th>Matched keywords</th>
+            <th scope="col">Plugin ID</th>
+            <th scope="col">Name</th>
+            <th scope="col">Family</th>
+            <th scope="col">Synopsis</th>
+            <th scope="col">Published</th>
+            <th scope="col">Modified</th>
+            <th scope="col">Matched keywords</th>
           </tr>
         </thead>
         <tbody>${rows}</tbody>

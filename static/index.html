@@ -46,13 +46,18 @@
       <div class="tile-value amber" id="tile-review">—</div>
     </div>
     <div class="tile">
-      <div class="tile-label">Total assets</div>
+      <div class="tile-label">Assets with crypto findings</div>
       <div class="tile-value" id="tile-total">—</div>
     </div>
     <div class="tile">
       <div class="tile-label">Estate coverage</div>
       <div class="tile-value" id="tile-coverage">—</div>
       <div class="tile-sub" id="tile-coverage-sub"></div>
+      <div class="tile-nudge">
+        <a href="/scan-guide" title="Learn how to expand coverage with the Cryptographic Inventory scan template">
+          Missing assets? Run a Cryptographic Inventory scan →
+        </a>
+      </div>
     </div>
   </div>
 
@@ -71,12 +76,15 @@
       class="search-input"
       type="search"
       placeholder="Search by name, IP or OS…"
+      aria-label="Search assets by name, IP or OS"
       autocomplete="off"
     />
     <div class="toolbar-actions">
       <a id="dl-fleet-csv" class="btn-download" href="/api/pqc-assets.csv"
+         aria-label="Download fleet CSV (respects current search filter)"
          title="Download the fleet table as CSV (same columns as the table below; respects the current search filter).">Download fleet CSV</a>
       <a id="dl-inventory-csv" class="btn-download" href="/api/inventory.csv"
+         aria-label="Download inventory CSV (respects current search filter)"
          title="Download the cipher / algorithm inventory parsed from plugin 277652 for every asset (respects the current search filter).">Download inventory CSV</a>
     </div>
   </div>
@@ -89,12 +97,12 @@
     <table>
       <thead>
         <tr>
-          <th data-col="name">Asset name <span class="sort-icon"></span></th>
-          <th data-col="ipv4">IP address <span class="sort-icon"></span></th>
-          <th data-col="os">OS <span class="sort-icon"></span></th>
-          <th data-col="verdict">Verdict <span class="sort-icon"></span></th>
-          <th data-col="pqc_findings"># PQC plugin hits <span class="sort-icon"></span></th>
-          <th data-col="last_seen">Last seen <span class="sort-icon"></span></th>
+          <th scope="col" data-col="name">Asset name <span class="sort-icon"></span></th>
+          <th scope="col" data-col="ipv4">IP address <span class="sort-icon"></span></th>
+          <th scope="col" data-col="os">OS <span class="sort-icon"></span></th>
+          <th scope="col" data-col="verdict">Verdict <span class="sort-icon"></span></th>
+          <th scope="col" data-col="pqc_findings"># PQC plugin hits <span class="sort-icon"></span></th>
+          <th scope="col" data-col="last_seen">Last seen <span class="sort-icon"></span></th>
         </tr>
       </thead>
       <tbody id="tbody">
@@ -215,7 +223,20 @@
     if (!val || !sub) return;
     const s = lastSummary || {};
     const pct = s.coverage_pct;
-    val.textContent = (typeof pct === "number" && isFinite(pct)) ? `${pct.toFixed(1)}%` : "—";
+    const estate = s.estate_total;
+    let withFindings = allAssets.length;
+    if (typeof estate === "number" && isFinite(estate) && estate > 0) {
+      if (typeof s.assets_without_findings === "number" && isFinite(s.assets_without_findings)) {
+        withFindings = Math.max(estate - s.assets_without_findings, 0);
+      } else if (typeof s.assets_with_findings === "number" && isFinite(s.assets_with_findings)) {
+        withFindings = s.assets_with_findings;
+      }
+    }
+    let pctText = "—";
+    if (typeof pct === "number" && isFinite(pct)) {
+      pctText = (pct === 0 && withFindings > 0 && estate > 0) ? "<0.1%" : `${pct.toFixed(1)}%`;
+    }
+    val.textContent = pctText;
     sub.classList.remove("tile-sub-warn");
     sub.title = "";
     if (coverageError) {
@@ -224,15 +245,8 @@
       sub.classList.add("tile-sub-warn");
       return;
     }
-    const estate = s.estate_total;
     if (typeof estate === "number" && isFinite(estate) && estate > 0) {
-      let withFindings = allAssets.length;
-      if (typeof s.assets_without_findings === "number" && isFinite(s.assets_without_findings)) {
-        withFindings = Math.max(estate - s.assets_without_findings, 0);
-      } else if (typeof s.assets_with_findings === "number" && isFinite(s.assets_with_findings)) {
-        withFindings = s.assets_with_findings;
-      }
-      sub.textContent = `${withFindings} / ${estate} assets with findings`;
+      sub.textContent = `${withFindings} of ${estate} estate assets with findings`;
     } else {
       sub.textContent = "";
     }
@@ -261,7 +275,7 @@
         `<tr class="loading-row"><td colspan="6"><span class="spinner"></span> Fetching assets…</td></tr>`;
     } else if (total === 0) {
       const emptyMsg = loadError
-        ? `<div class="empty" style="color:var(--red)">${esc(loadError)}</div>`
+        ? `<div class="empty" style="color:var(--red)" role="alert">${esc(loadError)}</div>`
         : (loadPartial && allAssets.length === 0
             ? `<div class="empty" style="color:var(--amber)">No assets were loaded — see the partial-data warning above.</div>`
             : `<div class="empty">No assets match the current filter.</div>`);
@@ -339,7 +353,7 @@
       if (allAssets.length === 0) {
         loadError = "Connection error — check configuration.";
         document.getElementById("tbody").innerHTML =
-          `<tr><td colspan="6" style="padding:20px;color:var(--red)">Connection error — check configuration.</td></tr>`;
+          `<tr><td colspan="6" role="alert" style="padding:20px;color:var(--red)">Connection error — check configuration.</td></tr>`;
       } else {
         loadPartial = true;
         renderDataWarning(true, [], "Connection error — stream interrupted; results may be incomplete.");

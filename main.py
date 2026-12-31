@@ -4,6 +4,7 @@ import csv
 import io
 import time
 import json
+import tempfile
 import threading
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -114,11 +115,75 @@ def _fetch_plugin_output(
 
 # ─── Key Management ──────────────────────────────────────────────────────────
 _runtime_keys: Dict[str, str] = {}
-KEYS_FILE = ".tio_keys"
+KEYS_FILE = os.getenv("TIO_KEYS_FILE") or ".tio_keys"
+
+
+def _save_stored_keys(access_key: str, secret_key: str) -> None:
+    """Write API keys to KEYS_FILE with owner-only (0600) permissions.
+
+    The payload is written to a 0600 temp file in the same directory and
+    atomically replaced into place, falling back to a direct secure
+    create/truncate if the atomic path fails. A final chmod fixes existing
+    files that were previously created with wider permissions.
+    """
+    path = KEYS_FILE
+    payload = json.dumps(
+        {"access_key": access_key, "secret_key": secret_key}
+    ).encode("utf-8")
+    directory = os.path.dirname(os.path.abspath(path))
+    fd = None
+    tmp_path = None
+    try:
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".tio_keys.", dir=directory)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                fd = None
+                f.write(payload)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        except Exception:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+                fd = None
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
+                tmp_path = None
+            fd = os.open(
+                path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+            )
+            with os.fdopen(fd, "wb") as f:
+                fd = None
+                f.write(payload)
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except Exception:
+                pass
 
 
 def _load_stored_keys() -> None:
     if os.path.exists(KEYS_FILE):
+        try:
+            os.chmod(KEYS_FILE, 0o600)
+        except Exception:
+            pass
         try:
             with open(KEYS_FILE) as f:
                 _runtime_keys.update(json.load(f))
@@ -166,6 +231,28 @@ def _cache_get(key: str, ttl: Optional[int] = None):
             return data
         _cache.pop(key, None)
         return None
+
+
+def _cache_peek(key: str):
+    """Return cached data regardless of expiration (or None if absent).
+
+    Unlike _cache_get, this never removes expired entries; it exists for
+    stale-while-revalidate callers that need to serve stale data while a
+    background refresh runs.
+    """
+    with _cache_lock:
+        entry = _cache.get(key)
+        return entry[0] if entry is not None else None
+
+
+def _cache_is_fresh(key: str, ttl: Optional[int] = None) -> bool:
+    with _cache_lock:
+        entry = _cache.get(key)
+        if entry is None:
+            return False
+        _, ts, stored_ttl = entry
+        effective_ttl = ttl if ttl is not None else stored_ttl
+        return time.time() - ts < effective_ttl
 
 
 def _cache_set(key: str, data: Any, ttl: int = CACHE_TTL) -> None:
@@ -470,10 +557,34 @@ def _get_estate_total(tio) -> Tuple[Optional[int], Optional[str]]:
         return None, str(e)
 
 
+_estate_refreshing = False
+
+
 def _get_estate_total_cached(tio=None) -> dict:
-    cached = _cache_get("estate_total")
-    if cached is not None:
-        return cached
+    global _estate_refreshing
+    if _cache_is_fresh("estate_total"):
+        cached = _cache_get("estate_total")
+        if cached is not None:
+            return cached
+    stale = _cache_peek("estate_total")
+    if stale is not None:
+        start_refresh = False
+        with _estate_lock:
+            if not _estate_refreshing:
+                _estate_refreshing = True
+                start_refresh = True
+        if start_refresh:
+            try:
+                threading.Thread(
+                    target=_estate_refresh_worker,
+                    args=(tio,),
+                    name="estate-refresh",
+                    daemon=True,
+                ).start()
+            except Exception:
+                with _estate_lock:
+                    _estate_refreshing = False
+        return stale
     with _estate_lock:
         cached = _cache_get("estate_total")
         if cached is not None:
@@ -492,6 +603,36 @@ def _get_estate_total_cached(tio=None) -> dict:
             ttl=ESTATE_TTL if err is None else ESTATE_ERROR_TTL,
         )
         return data
+
+
+def _estate_refresh_worker(tio=None) -> None:
+    """Background refresh for a stale estate_total cache entry."""
+    global _estate_refreshing
+    try:
+        if tio is None:
+            try:
+                tio = _get_tio()
+            except Exception as e:
+                msg = e.detail if isinstance(e, HTTPException) else str(e)
+                if not _cache_is_fresh("estate_total"):
+                    _cache_set(
+                        "estate_total",
+                        {"total": None, "error": str(msg)},
+                        ttl=ESTATE_ERROR_TTL,
+                    )
+                return
+        total, err = _get_estate_total(tio)
+        if not _cache_is_fresh("estate_total"):
+            _cache_set(
+                "estate_total",
+                {"total": total, "error": err},
+                ttl=ESTATE_TTL if err is None else ESTATE_ERROR_TTL,
+            )
+    except Exception:
+        pass
+    finally:
+        with _estate_lock:
+            _estate_refreshing = False
 
 
 def _coverage_fields(row_count: int, estate: dict) -> dict:
@@ -652,8 +793,7 @@ def set_keys(req: KeysRequest):
     _runtime_keys["secret_key"] = req.secret_key
 
     try:
-        with open(KEYS_FILE, "w") as f:
-            json.dump({"access_key": req.access_key, "secret_key": req.secret_key}, f)
+        _save_stored_keys(req.access_key, req.secret_key)
     except Exception:
         pass
 
@@ -670,12 +810,44 @@ def get_server_status():
     try:
         tio = _get_tio()
         props = tio.server.properties()
+
+        # The user-facing "container" is the Tenable VM instance
+        # (users' container_uuid), not server.properties.server_uuid.
+        container_id = None
+        try:
+            users = tio.users.list()
+            if isinstance(users, dict):
+                users = users.get("users") or []
+            for user in users or []:
+                if isinstance(user, dict) and user.get("container_uuid"):
+                    container_id = user["container_uuid"]
+                    break
+        except Exception:
+            pass
+        if not container_id:
+            container_id = props.get("server_uuid")
+
+        licence = props.get("license") or {}
+        licence_type = licence.get("type")
+        if not licence_type:
+            packages = licence.get("packages") or {}
+            tenants = packages.get("tenants") or {}
+            for key in ("subscription", "evaluation"):
+                name = (tenants.get(key) or {}).get("name")
+                if name:
+                    licence_type = name
+                    break
+            if not licence_type:
+                skus = packages.get("active_skus") or []
+                if skus:
+                    licence_type = ", ".join(skus)
+
         return {
             "configured": True,
-            "container_id":   props.get("server_uuid"),
+            "container_id":   container_id,
             "container_name": props.get("nessus_type"),
             "region":         props.get("region") or props.get("site_id"),
-            "licence":        (props.get("license") or {}).get("type"),
+            "licence":        licence_type,
             "access_key_hint": access[:8] + "****",
         }
     except Exception as e:
@@ -1071,6 +1243,11 @@ def asset_page():
 @app.get("/settings")
 def settings_page():
     return FileResponse("static/settings.html")
+
+
+@app.get("/scan-guide")
+def scan_guide_page():
+    return FileResponse("static/scan-guide.html")
 
 
 @app.get("/setup")

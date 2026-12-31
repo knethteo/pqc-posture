@@ -58,7 +58,7 @@
   <!-- UUID lookup bar -->
   <div class="uuid-bar">
     <input id="uuid-input" class="uuid-input" type="text"
-           placeholder="Paste asset UUID (e.g. 0034abcd-…)" autocomplete="off" />
+           placeholder="Paste asset UUID (e.g. 0034abcd-…)" aria-label="Asset UUID" autocomplete="off" />
     <button id="lookup-btn" class="btn btn-primary">Look up</button>
   </div>
 
@@ -173,7 +173,7 @@ function unregisteredBlock(d) {
       </tr>`;
   }).join("");
   return `
-    <div class="unregistered-warning">
+    <div class="unregistered-warning" role="status">
       <div class="unregistered-warning-head">
         Unregistered PQC-related plugins detected
       </div>
@@ -186,11 +186,11 @@ function unregisteredBlock(d) {
         <table class="plugin-table">
           <thead>
             <tr>
-              <th>Plugin ID</th>
-              <th>Name</th>
-              <th>Severity</th>
-              <th>Count</th>
-              <th>Matched keywords</th>
+              <th scope="col">Plugin ID</th>
+              <th scope="col">Name</th>
+              <th scope="col">Severity</th>
+              <th scope="col">Count</th>
+              <th scope="col">Matched keywords</th>
             </tr>
           </thead>
           <tbody>${rows}</tbody>
@@ -261,7 +261,7 @@ function renderReport(d) {
     if (!present.has(298387)) return "";
 
     const truncWarn = d.shors_truncated
-      ? `<div class="truncation-warn">
+      ? `<div class="truncation-warn" role="status">
            Output was truncated by Tenable. The cipher list below may be incomplete.
            <a href="${esc(d.shors_tenable_url)}" target="_blank" rel="noopener">
              View full output in Tenable &rarr;
@@ -304,8 +304,8 @@ function renderReport(d) {
             <table>
               <thead>
                 <tr>
-                  <th style="width:38%">Service</th>
-                  <th>Offered ciphers (Shor's-breakable)</th>
+                  <th scope="col" style="width:38%">Service</th>
+                  <th scope="col">Offered ciphers (Shor's-breakable)</th>
                 </tr>
               </thead>
               <tbody>${tableBody}</tbody>
@@ -369,13 +369,13 @@ function renderReport(d) {
            <table class="plugin-table inv-table">
              <thead>
                <tr>
-                 <th>Protocol</th>
-                 <th>Port</th>
-                 <th>Version</th>
-                 <th>Role</th>
-                 <th>Algorithm</th>
-                 <th>Classification</th>
-                 <th>Notes</th>
+                 <th scope="col">Protocol</th>
+                 <th scope="col">Port</th>
+                 <th scope="col">Version</th>
+                 <th scope="col">Role</th>
+                 <th scope="col">Algorithm</th>
+                 <th scope="col">Classification</th>
+                 <th scope="col">Notes</th>
                </tr>
              </thead>
              <tbody>${tableRows}</tbody>
@@ -386,7 +386,8 @@ function renderReport(d) {
 
     const csvLink = d.uuid
       ? `<div class="inv-actions">
-           <a class="btn-download" href="/api/asset/${encodeURIComponent(d.uuid)}/inventory.csv">Download inventory CSV</a>
+           <a class="btn-download" href="/api/asset/${encodeURIComponent(d.uuid)}/inventory.csv"
+              aria-label="Download inventory CSV for this asset">Download inventory CSV</a>
          </div>`
       : "";
 
@@ -505,11 +506,11 @@ function renderReport(d) {
         <table class="plugin-table">
           <thead>
             <tr>
-              <th style="width:28px"></th>
-              <th>Plugin ID</th>
-              <th>Name</th>
-              <th>Severity</th>
-              <th>Count</th>
+              <th scope="col" style="width:28px" aria-label="Status"></th>
+              <th scope="col">Plugin ID</th>
+              <th scope="col">Name</th>
+              <th scope="col">Severity</th>
+              <th scope="col">Count</th>
             </tr>
           </thead>
           <tbody>
@@ -571,7 +572,7 @@ async function lookup(uuid) {
     history.replaceState(null, "", `/asset?uuid=${encodeURIComponent(uuid)}`);
   } catch (err) {
     document.getElementById("report").innerHTML =
-      `<div class="alert error" style="max-width:600px">${esc(err.message)}</div>`;
+      `<div class="alert error" role="alert" style="max-width:600px">${esc(err.message)}</div>`;
   }
 }
 

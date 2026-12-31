@@ -40,7 +40,7 @@ To drill into a specific asset by UUID:
 
 ### Prerequisites
 
-- [Python 3.9+](https://www.python.org/downloads/)
+- [Python 3.11+](https://www.python.org/downloads/)
 - [Git](https://git-scm.com/downloads) — or just download the ZIP from GitHub
 
 ### Step 1 — Get the code
@@ -132,14 +132,20 @@ Or, to enter the keys in the Settings page at http://localhost:8000/settings ins
 docker run -p 8000:8000 pqc-posture
 ```
 
-Keys entered through the Settings page are written to `.tio_keys` inside the container filesystem and last only for that container's lifetime. They are lost if the container is removed/recreated; use `--env-file` (or pass the env vars) to persist keys across container replacement.
+Keys entered through the Settings page are per-container: they are written to `.tio_keys` (mode `0600`) inside the container filesystem and last only for that container's lifetime. They are lost if the container is removed/recreated. To persist keys across container replacement, either supply them with `--env-file`/env vars, or set `TIO_KEYS_FILE` to a path on a mounted volume, for example:
+
+```bash
+docker run -p 8000:8000 -v pqc-keys:/data -e TIO_KEYS_FILE=/data/.tio_keys pqc-posture
+```
+
+The mounted path must be writable by the container's non-root user (UID 10001).
 
 The container runs as a non-root user and exposes a health check at `http://localhost:8000/api/status`.
 
 ## API keys
 
 Keys are read from environment variables `TIO_ACCESS_KEY` / `TIO_SECRET_KEY` (via `.env` or Docker `--env-file`).  
-You can also enter them via the in-app setup page — they are stored locally in `.tio_keys` (gitignored) and never sent to the browser.
+You can also enter them via the in-app setup page — they are written to `.tio_keys` (gitignored, mode `0600`) and never sent to the browser. Set `TIO_KEYS_FILE` to override the stored-key path (useful for container volumes).
 
 ## Endpoints
 
@@ -148,6 +154,7 @@ You can also enter them via the in-app setup page — they are stored locally in
 | GET | `/` | Fleet overview (Page 1) |
 | GET | `/asset?uuid=<uuid>` | Asset detail (Page 2) |
 | GET | `/setup` | API key setup |
+| GET | `/scan-guide` | How to expand PQC coverage with a Cryptographic Inventory scan |
 | GET | `/api/pqc-assets` | JSON: fleet PQC summary and assets |
 | GET | `/api/pqc-assets.csv` | CSV download of the fleet table (optional `search`/`sort`) |
 | GET | `/api/pqc-assets/stream` | SSE stream of fleet assets plus final `done` event |
@@ -229,10 +236,22 @@ Fleet queries are best-effort across several API stages. `/api/pqc-assets` alway
 
 ## Caching
 
-Fleet and asset-detail responses are cached in memory for 10 minutes; estate coverage is cached longer (~1 hour). Partial/errored fleet results are never cached. Cache is cleared when new API keys are set. Restart the server to force a full refresh.
+Fleet and asset-detail responses are cached in memory for 10 minutes; estate coverage is cached longer (~1 hour) and uses stale-while-revalidate: on expiry, the cached total is returned immediately while a background refresh runs (the first fetch is synchronous). Partial/errored fleet results are never cached. Cache is cleared when new API keys are set. Restart the server to force a full refresh.
 
 ## Data source
 
 Fleet aggregation uses the Tenable Export API (`tio.exports.vulns` filtered to all configured plugin IDs with `state=["OPEN", "REOPENED"]`), chunked so it is not bound by the Workbench API's 5,000-asset limit. All severities are included. Per-asset detail and plugin outputs still use the Workbench API (`asset_vulns`, `asset_vuln_output`). Estate coverage is best-effort via `tio.exports.assets()`.
 
 `pqc_findings` on each fleet row is the number of **distinct configured plugin hits** for that asset (shown in the UI as "# PQC plugin hits"). No data is fabricated. Truncated plugin outputs are flagged with a link to the Tenable console.
+
+## Development & tests
+
+- `requirements.txt` pins dependencies to the exact tested versions (`fastapi`, `uvicorn[standard]`, `pytenable`, `python-dotenv`, `pydantic`).
+- Run the test suite with the project virtualenv (pytest is not required):
+
+  ```bash
+  .venv/bin/python -m unittest discover -s tests -v
+  ```
+
+- Check JavaScript syntax with `python scripts/check_js.py` (requires Node.js). It runs `node --check` on `static/app.js` and on every inline `<script>` block in `static/index.html`, `static/asset.html`, `static/settings.html`, and `static/scan-guide.html`.
+- The GitHub Actions workflow (`.github/workflows/ci.yml`) runs both the unit tests and the JavaScript syntax check on every push and pull request.

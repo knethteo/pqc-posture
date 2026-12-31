@@ -172,6 +172,39 @@ strong, b { font-weight: 500; }
 
 .tile-sub.tile-sub-warn { color: var(--amber); }
 
+.tile-nudge {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.tile-nudge a {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.tile-nudge a:hover { color: var(--amber); }
+
+/* ── Scan guide page ─────────────────────────────────────────── */
+.guide-body { font-size: 13.5px; line-height: 1.6; color: var(--text); }
+.guide-body p { margin-bottom: 12px; color: var(--text); }
+.guide-steps { margin: 0 0 12px 20px; padding: 0; }
+.guide-steps li { margin-bottom: 8px; }
+.guide-list { margin: 0 0 8px 20px; padding: 0; }
+.guide-list li { margin-bottom: 8px; }
+.guide-callout {
+  background: var(--amber-bg);
+  border-left: 4px solid var(--amber);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  margin: 14px 0 0;
+  font-size: 13px;
+}
+.guide-body a { color: var(--text); text-decoration: underline; }
+.guide-body a:hover { color: var(--amber); }
+.guide-links li { word-break: break-word; }
+.guide-back { margin-top: 16px; margin-bottom: 0; }
+
 /* ── Verdict legend ──────────────────────────────────────────── */
 .legend {
   display: flex;
@@ -972,6 +1005,22 @@ footer {
 }
 
 footer a { color: rgba(255,255,255,0.6); text-decoration: underline; }
+
+/* ── Keyboard focus visibility ───────────────────────────────── */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--soft-black);
+  outline-offset: 2px;
+}
+
+/* Light-on-dark contexts */
+.nav-links a:focus-visible,
+footer a:focus-visible {
+  outline-color: var(--yellow);
+}
 
 /* ── Responsive ──────────────────────────────────────────────── */
 @media (max-width: 700px) {
